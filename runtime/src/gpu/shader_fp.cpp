@@ -416,10 +416,11 @@ void Fp::exec(const Inst& i, u32 quad) {
     case PK2: case PK16: { Id a = src(0, 0), b = src(0, 1); packed = o == PK2 ? pack_half(a, b) : ext(GLSLstd450PackSnorm2x16, t_u32, { vec({ a, b }) }); break; }
     case PKB: case PK4: { Id a = src(0, 0), b = src(0, 1), c = src(0, 2), d = src(0, 3); packed = ext(o == PKB ? GLSLstd450PackUnorm4x8 : GLSLstd450PackSnorm4x8, t_u32, { vec({ a, b, c, d }) }); break; }
     case UP2: case UP16: { Id p = ext(o == UP2 ? GLSLstd450UnpackHalf2x16 : GLSLstd450UnpackSnorm2x16, v_f[2], { src_bits() }); each([&](int c) { return extract(t_f32, p, c & 1); }); break; }
-    // PKG / UPG (Killzone 3): pack and unpack four bytes "with gamma". INFERRED: the gamma is the sRGB curve the colour encoder uses (below),
-    // on red, green and blue, alpha linear. Not yet compared with the console's picture.
-    case PKG: { Id c[4]; for (int n = 0; n < 4; n++) { Id x = clampf(src(0, n), 0, 1); c[n] = n == 3 ? x : srgb_encode(x); } packed = ext(GLSLstd450PackUnorm4x8, t_u32, { vec({ c[0], c[1], c[2], c[3] }) }); break; }
-    case UPG: { Id p = ext(GLSLstd450UnpackUnorm4x8, v_f[4], { src_bits() }); each([&](int c) { Id x = extract(t_f32, p, c); return c == 3 ? x : srgb_decode(x); }); break; }
+    // PKG / UPG (Killzone 3): pack and unpack four bytes "with gamma", all four values. That the fourth has it too follows from the game's own numbers (GitHub issue 15, 29 December 2026):
+    // a wall stores twice the packed brightness of its light in the picture's alpha, and a decal on it squares half of that and multiplies by 17, which gives the wall's own light (17 x 0.1176 = 2.0)
+    // only if the fourth value is close to a square root. Kept linear, posters were black and every such decal too dark. INFERRED: the curve is the sRGB one the colour encoder uses (below).
+    case PKG: { Id c[4]; for (int n = 0; n < 4; n++) c[n] = srgb_encode(clampf(src(0, n), 0, 1)); packed = ext(GLSLstd450PackUnorm4x8, t_u32, { vec({ c[0], c[1], c[2], c[3] }) }); break; }
+    case UPG: { Id p = ext(GLSLstd450UnpackUnorm4x8, v_f[4], { src_bits() }); each([&](int c) { return srgb_decode(extract(t_f32, p, c)); }); break; }
     case UPB: case UP4: { Id p = ext(o == UPB ? GLSLstd450UnpackUnorm4x8 : GLSLstd450UnpackSnorm4x8, v_f[4], { src_bits() }); each([&](int c) { return extract(t_f32, p, c); }); break; }
     case TEX: case TXP: case TXL: case TXB: case TXD: sample(i, quad, src, v); break;
     default: fail("opcode", o, quad);

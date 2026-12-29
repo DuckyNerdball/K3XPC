@@ -374,6 +374,7 @@ void surfaces_to_files(const std::string& prefix) {
 }
 void image_to_bmp(Image* i, const char* path) {
     std::vector<u8> d = image_read(i, 4); FILE* f = fopen(path, "wb"); if (!f) { kz_log("gpu: cannot write %s", path); return; } u32 n = (u32)d.size(), h[13] = { 54 + n, 0, 54, 40, i->w, (u32)-(s32)i->h, 1 | 32 << 16, 0, n, 2835, 2835, 0, 0 };
+    static const bool alpha = getenv("KZ_SHOT_ALPHA") != nullptr; if (alpha) for (u32 k = 0; k < n; k += 4) d[k] = d[k + 1] = d[k + 2] = d[k + 3]; // tests: the alpha as grey
     for (u32 k = 3; k < n; k += 4) d[k] = 255;
     fwrite("BM", 1, 2, f); fwrite(h, 4, 13, f); fwrite(d.data(), 1, n, f); fclose(f); kz_log("gpu: wrote %s (%ux%u)", path, i->w, i->h);
 }

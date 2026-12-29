@@ -48,7 +48,7 @@ struct GameBuild {
 };
 bool game_build_run(GameBuild& b);         // blocks; false: b.error says why
 bool game_build_current(const std::filesystem::path& root, const std::filesystem::path& eboot, const std::filesystem::path& out); // the module is there and was built from this EBOOT by this K3XPC
-constexpr int kShaderTranslator = 1; // raise when the shader translator writes other code for the same programs: the driver's cache is of no use then, and the launcher has the shaders prepared again
+constexpr int kShaderTranslator = 2; // raise when the shader translator writes other code for the same programs: the driver's cache is of no use then, and the launcher has the shaders prepared again
 // data_ps3.psarc: what is wrong with it, in words for the player (missing, encrypted, cut off, or another archive under its name); empty when it is the game's
 std::string archive_problem(const std::filesystem::path& file);
 // The update's added data, decrypted by the player: whole, still encrypted, or neither (damaged, or another archive)

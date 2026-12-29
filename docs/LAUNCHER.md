@@ -87,3 +87,5 @@ never for an .iso or a read-only volume. It asks first ("NO, KEEP THEM" is chose
 In 3D the game then plays the normal film flat (`kz3_films.cpp`, hook 8EF5BC): before, it skipped the film. The rest of `TABOO` holds normal films and stays.
 Tests: `build/films3d_test.cpp` (24 checks on made-up folders). Test the button only on a copy made of hard links, never on a junction to the real disc folder.
 
+
+- 1.0.4, 29 December 2026: the launcher of 1.0.3 updated itself from the public release.

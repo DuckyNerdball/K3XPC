@@ -66,7 +66,7 @@ void start_update() { if (updater.busy()) return; if (update_thread.joinable()) 
 struct Ui {
     HWND hwnd = nullptr; Com<ID2D1Factory> d2d; Com<ID2D1RenderTarget> rt; Com<ID2D1HwndRenderTarget> hrt; Com<IWICBitmap> offscreen; Com<IDWriteFactory> dw; Com<IWICImagingFactory> wic; // offscreen: KZ_LAUNCHER_SHOTS, for tests
     Com<IDWriteTextFormat> f_sub, f_title, f_label, f_value, f_menu, f_small, f_clock;
-    Com<ID2D1Bitmap> pic, lettering; fs::path art_from; bool known_art = false; // known_art: the picture of the USA disc, whose eyes are where the glow is
+    Com<ID2D1Bitmap> pic, lettering; fs::path art_from; bool known_art = false; // known_art: the picture of the discs K3XPC knows (the same on both), whose eyes are where the glow is
     std::vector<Button> buttons; int focus = 0; float scale = 1, ox = 0, oy = 0; double t0 = 0; bool quit = false, updated = false, asked = false; LaunchChoice choice;
     bool films_ask = false, films_bad = false; std::wstring films_said; // REMOVE 3D FILMS (films3d.h): the question is on the page; what came of it
     // What costs is drawn once and kept: the field (picture, scan lines), and the page with its texts, on layers of the window's size. A frame is then the field, what glows and drifts (one small picture),
@@ -162,18 +162,24 @@ struct Ui {
         for (const float x : { l, e }) { const float in = x == l ? 1.f : -1.f; fill({ x - 5, y - 3, x + 5, y + h + 3 }, 0xFF4A18, .16f + .08f * beat); fill({ x - 2.5f, y - 1, x + 2.5f, y + h + 1 }, 0xFF6A20, .35f); fill({ x - 1.5f, y, x + 1.5f, y + h }, HOT, .97f); line({ x, y + 1 }, { x + in * 7, y + 1 }, HOT, .95f, 2.4f); line({ x, y + h - 1 }, { x + in * 7, y + h - 1 }, HOT, .95f, 2.4f); }
     }
 
+#pragma clang diagnostic push
+#pragma clang diagnostic error "-Wswitch" // every status says what is missing: 1.0.4 left one out, and the player saw an empty STATUS (issue 17)
     std::wstring status_line(const Info& i, uint32_t& color) {
         color = AMBER;
         switch (i.status) {
         case Status::checking: return L"Checking\x2026";
         case Status::combining: return L"Putting the update together\x2026";
-        case Status::no_folder: case Status::no_game: return L"Put the game (a folder or a decrypted .iso) and update 1.14 (with its decrypted EBOOT.elf) in the DATA FOLDER above, then SCAN AGAIN.";
+        case Status::no_folder: case Status::no_game: return L"Put the game (a folder or a decrypted .iso) and update 1.14 (with its decrypted EBOOT.elf and added_data_ps3.psarc) in the DATA FOLDER above, then SCAN AGAIN.";
         case Status::iso_problem: case Status::bad_archive: color = BAD; return wide(i.detail);
-        case Status::other_disc: color = BAD; return L"This disc is " + wide(i.sfo.title_id) + (i.detail == "other" ? L", and its update holds other game code than K3XPC is made for. Use the USA disc of Killzone 3 (BCUS98234)."
+        case Status::other_disc: color = BAD; if (i.sfo.title.starts_with("Killzone") && i.sfo.title.ends_with("2")) return L"This is Killzone 2. K3XPC plays Killzone 3 only: put the disc of Killzone 3 (USA BCUS98234, Europe BCES01007 or Asia BCAS25008) and its update 1.14 in the DATA FOLDER, then SCAN AGAIN.";
+            return L"This disc is " + wide(i.sfo.title_id) + (i.detail == "other" ? L", and its update holds other game code than K3XPC is made for. Use the disc of Killzone 3 from the USA (BCUS98234), Europe (BCES01007) or Asia (BCAS25008)."
             : L", which K3XPC does not know. It works if it is Killzone 3 and its own update 1.14 is the same game code: put that update with its decrypted EBOOT.elf in the DATA FOLDER, then SCAN AGAIN.");
         case Status::no_update: return !i.detail.empty() ? L"The game is there, but not update 1.14: " + wide(i.detail) + L". Extract update 1.14 again into an empty folder of its own, with its decrypted EBOOT.elf in USRDIR, then SCAN AGAIN." : L"The game is there. Update 1.14 is missing: put it (a folder with USRDIR and its decrypted EBOOT.elf) in the DATA FOLDER, then SCAN AGAIN.";
         case Status::no_eboot: return L"Update 1.14 is there, but its USRDIR\\EBOOT.elf is missing: decrypt its EBOOT.BIN with your own tools and save it as USRDIR\\EBOOT.elf.";
         case Status::no_update_data: color = BAD; return !i.detail.empty() ? L"Putting the update together failed: " + wide(i.detail) : L"The game and the update's EBOOT are there, but not its patches: the folders patch_data_ps3_sp and patch_data_ps3_mp of update 1.14 must be in the update's USRDIR. Extract the update again, then SCAN AGAIN.";
+        case Status::no_added_data: color = i.added.odd ? BAD : AMBER; return i.added.odd ? L"added_data_ps3.psarc is damaged or a different file. Decrypt the update's added_data_ps3.psarc.edat again with your own tools and save it as USRDIR\\added_data_ps3.psarc." :
+            i.added.locked ? L"One file is left: the update's added_data_ps3.psarc.edat is still encrypted. Decrypt it with your own tools and save it as USRDIR\\added_data_ps3.psarc. BOTZONE needs it." :
+            L"One file is left: the update's added data. Decrypt its added_data_ps3.psarc.edat with your own tools and save it as USRDIR\\added_data_ps3.psarc. BOTZONE needs it.";
         case Status::encrypted: color = BAD; return L"The update's EBOOT is still encrypted. Decrypt it with your own tools and save it as USRDIR\\EBOOT.elf.";
         case Status::not_elf: color = BAD; return L"EBOOT.elf is not a PS3 executable.";
         case Status::other_copy: color = BAD; return L"This EBOOT is not the one K3XPC is made for: it needs the decrypted EBOOT of Killzone 3's update 1.14.";
@@ -185,6 +191,7 @@ struct Ui {
         }
         return {};
     }
+#pragma clang diagnostic pop
 
     static std::wstring gb(uint64_t n, int digits) { wchar_t b[40]; if (n < 1000ull << 20) swprintf(b, 40, L"%.0f MB", n / 1048576.0); else swprintf(b, 40, L"%.*f GB", digits, n / 1073741824.0); return b; } // as Explorer counts
     void back() { if (films_ask) films_ask = false; else quit = true; } // ESC and B
@@ -222,7 +229,7 @@ struct Ui {
     void start_build(bool shaders_only = false) {
         Info i; { std::lock_guard g(info_lock); i = info; } if (i.eboot.empty() || (build && build->stage != BuildStage::done && build->stage != BuildStage::failed && build->stage != BuildStage::cancelled && build->stage != BuildStage::idle)) return;
         if (build_thread.joinable()) build_thread.join();
-        build = std::make_unique<GameBuild>(); build->root = root; build->eboot = i.eboot; build->disc = i.folder; build->out = root / "game"; build->gpu = root / "userdata/gpu"; build->shaders_only = shaders_only; build->jobs = build_threads; std::error_code ec; fs::create_directories(build->out, ec);
+        build = std::make_unique<GameBuild>(); build->root = root; build->eboot = i.eboot; build->disc = i.folder; build->out = root / "game"; build->gpu = root / "userdata/gpu"; build->shaders_only = shaders_only; build->jobs = build_threads; std::copy(std::begin(i.dlc.file), std::end(i.dlc.file), build->dlc); std::error_code ec; fs::create_directories(build->out, ec);
         build_started = GetTickCount64(); { std::lock_guard g(info_lock); info.status = Status::building; }
         build_thread = std::thread([b = build.get()] {
             const bool ok = game_build_run(*b); std::lock_guard g(info_lock);
@@ -250,7 +257,7 @@ struct Ui {
     void stamp(Com<ID2D1BitmapRenderTarget>& l) { Com<ID2D1Bitmap> b; l->GetBitmap(b.put()); if (!b) return; const D2D1_SIZE_F z = b->GetSize(); rt->DrawBitmap(b, { 0, 0, z.width, z.height }, 1, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR); }
     void draw() {
         const double from = now(), t = GetTickCount64() / 1000.0 - t0; Info i; { std::lock_guard g(info_lock); i = info; }
-        if (i.ps3_game != art_from) { drop_layers(); art_from = i.ps3_game; pic = {}; known_art = i.sfo.title_id == "BCUS98234"; if (!i.ps3_game.empty()) pic = image(i.ps3_game / "PIC1.PNG"); }
+        if (i.ps3_game != art_from) { drop_layers(); art_from = i.ps3_game; pic = {}; known_art = game_version(i.sfo.title_id) != nullptr; if (!i.ps3_game.empty()) pic = image(i.ps3_game / "PIC1.PNG"); }
         if (!lettering) lettering = resource_image(2);
         RECT cr; GetClientRect(hwnd, &cr); const D2D1_SIZE_F sz = rt->GetSize(); scale = std::min(sz.width / W, sz.height / H); ox = (sz.width - W * scale) / 2; oy = (sz.height - H * scale) / 2;
         const D2D1_MATRIX_3X2_F at = D2D1::Matrix3x2F::Scale(scale, scale) * D2D1::Matrix3x2F::Translation(ox, oy);
@@ -297,8 +304,10 @@ struct Ui {
         if (i.status != Status::checking) {
             row(L"GAME", i.status == Status::iso_problem ? L"\x2717  " + i.iso.filename().wstring() : i.status == Status::bad_archive ? L"\x2717" + where(i.iso.empty() ? i.folder : i.iso).substr(1) : where(i.ps3_game.empty() ? fs::path() : i.iso.empty() ? i.folder : i.iso), i.ps3_game.empty() || i.status == Status::bad_archive ? AMBER : TEXT, true);
             if (i.status != Status::other_disc) { row(L"UPDATE 1.14", !have_update ? where({}) : have_data ? where(i.update) : L"\x2717" + where(i.update).substr(1) + L"   (its patches are missing)", have_update && have_data ? TEXT : AMBER, true); if (!i.data.empty()) row(L"ITS PATCHES", where(i.data), TEXT, true); }
-            if (i.status != Status::other_disc && (!have_update || i.ps3_game.empty())) row(L"REQUIRED", L"Killzone 3, the USA disc BCUS98234, and update " + wide(kGameRequired.app_ver) + L" with a decrypted EBOOT", AMBER); // once all of it is there, STATUS says so
-            if (have_update) { const Added& a = i.added; row(L"ADDED DATA", !a.file.empty() ? where(a.file) : a.odd ? L"\x2717  damaged or something else, not used (optional)" : L"optional: a decrypted added_data_ps3.psarc gives BOTZONE the update's maps", a.odd ? AMBER : TEXT, !a.file.empty()); } }
+            if (i.status != Status::other_disc && (!have_update || i.ps3_game.empty())) row(L"REQUIRED", L"Killzone 3 (USA BCUS98234, Europe BCES01007 or Asia BCAS25008) and update " + wide(kGameRequired.app_ver) + L" with its EBOOT and added data decrypted", AMBER); // once all of it is there, STATUS says so
+            if (have_update) { const Added& a = i.added; row(L"ADDED DATA", !a.file.empty() ? where(a.file) : a.odd ? L"\x2717  damaged or a different file" : a.locked ? L"\x2717  still encrypted" : L"\x2717  not found", a.file.empty() ? AMBER : TEXT, true); }
+            if (!i.ps3_game.empty()) { const std::string have = dlc_list(i.dlc, 0), locked = dlc_list(i.dlc, 1), odd = dlc_list(i.dlc, 2); std::wstring t; auto add = [&](const std::string& l, const wchar_t* mark, const wchar_t* tail) { if (!l.empty()) t += (t.empty() ? L"" : L"\n") + std::wstring(mark) + (l.size() > 1 ? L"  map packs " : L"  map pack ") + wide(l) + tail; };
+                add(have, L"\x2713", L""); add(locked, L"\x2717", L" still encrypted, not used"); add(odd, L"\x2717", L" damaged or not Killzone 3's, not used"); row(L"DLC", t.empty() ? L"none (optional)" : t, locked.empty() && odd.empty() ? TEXT : AMBER); } }
         if (!i.note.empty()) row(L"NOTE", wide(i.note));
         if (!gv && !i.eboot.empty()) row(L"NOTE", L"K3XPC was not tested with " + wide(i.sfo.title_id) + L", but its update 1.14 is the same game code. Please report anything that looks wrong.", AMBER);
         uint32_t sc; const std::wstring sl = status_line(i, sc); row(L"STATUS", sl, sc);
@@ -312,18 +321,18 @@ struct Ui {
                 if (us == UpdateState::downloading) swprintf(b, 200, L"Downloading K3XPC %ls from GitHub   %.0f of %.0f MB", wide(updater.version).c_str(), g / 1e6, n / 1e6); else swprintf(b, 200, L"%ls", us == UpdateState::checking_file ? L"Checking the download" : us == UpdateState::unpacking ? L"Unpacking" : L"Installing");
                 say(b, HOT); say(L"Your saves, settings and game files stay as they are. K3XPC restarts by itself and shows what changed."); }
         } else if (i.status == Status::building && build) {
-            static const wchar_t* names[] = { L"", L"Checking the EBOOT", L"Translating the PPU code", L"Translating the SPU programs", L"Compiling", L"Linking", L"Collecting the shaders from your copy", L"Preparing the shaders for your graphics card", L"Done", L"Failed", L"Cancelled" };
+            static const wchar_t* names[] = { L"", L"Checking the EBOOT", L"Translating the game's code", L"Translating the SPU programs", L"Compiling", L"Linking", L"Collecting the shaders from your copy", L"Preparing the shaders for your graphics card", L"Done", L"Failed", L"Cancelled" };
             const BuildStage s = build->stage; const uint32_t d = build->done, n = build->total; const double el = (GetTickCount64() - build_started) / 1000.0; const bool only = build->shaders_only; const float from = only ? .03f : .70f;
             bar(s == BuildStage::compile && n ? 0.08f + 0.58f * d / n : s == BuildStage::link ? 0.67f : s == BuildStage::shaders ? from : s == BuildStage::pipelines ? from + (n ? (1 - from) * d / n : 0) : s == BuildStage::spu ? 0.05f : s == BuildStage::ppu ? 0.03f : 0.01f);
             wchar_t b[160]; swprintf(b, 160, L"%ls%ls   %.0f s", names[(int)s], s == BuildStage::compile ? (L"  " + std::to_wstring(d) + L" of " + std::to_wstring(n) + L" files").c_str() : s == BuildStage::pipelines && n ? (L"  " + std::to_wstring(d) + L" of " + std::to_wstring(n)).c_str() : L"", el);
             say(b, HOT); say(L"This happens once: the game's code and shaders are made from your copy and compiled on this PC.");
         } else if (i.status == Status::build_failed) {
-            const std::wstring w = wide(i.detail); const float h = std::min(measure(w, f_small, rx - lx).height, 220.f); text(w, f_small, { lx, y, rx, y + h + 2 }, BAD); y += h + 6; say(L"The log is userdata\\k3xpc.log (SAVES is the same folder).");
+            const std::wstring w = wide(i.detail); const float each = measure(L"X", f_small, 100).height, h = std::min(measure(w, f_small, rx - lx).height, floorf(220 / each) * each); text(w, f_small, { lx, y, rx, y + h + 2 }, BAD); y += h + 6; say(L"All of it is in userdata\\k3xpc.log, in K3XPC's folder.");
         } else if (i.status == Status::needs_shaders) {
-            say(L"PREPARE SHADERS has your graphics card's driver compile every shader of the game now, so that nothing waits for one while you play. It takes from half a minute to a few minutes.");
+            say(L"PREPARE SHADERS has your graphics card's driver compile every shader of the game now (after a map pack was added: only what is new), so that nothing waits for one while you play. It takes from half a minute to a few minutes.");
         } else if (i.status == Status::needs_build) {
             say(L"First launch: a few minutes, longer on an older PC. It builds the game's code and compiles every shader for your graphics card. Nothing is downloaded, and nothing of the game leaves this PC.");
-            say(L"THREADS: more is faster. Each compiler can use up to 1.5 GB of memory; AUTO uses as many as the free memory allows.");
+            say(L"THREADS: more is faster. Each compiler can use up to 256 MB of memory; AUTO uses as many as the free memory allows.");
         }
         if (!films_said.empty()) row(L"3D FILMS", films_said, films_bad ? BAD : TEXT);
         }
@@ -379,7 +388,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     case WM_CLOSE: if (ui) ui->quit = true; return 0;
     case WM_ACTIVATE: if (ui) ui->active = LOWORD(w) != WA_INACTIVE; if (ui && LOWORD(w) != WA_INACTIVE) { Status st; { std::lock_guard g(info_lock); st = info.status; } // back from Explorer: look at the data folder again
-        if (st == Status::no_folder || st == Status::no_game || st == Status::other_disc || st == Status::bad_archive || st == Status::no_update || st == Status::no_update_data || st == Status::no_eboot || st == Status::encrypted || st == Status::other_copy || st == Status::not_elf) check(); } break;
+        if (st == Status::no_folder || st == Status::no_game || st == Status::other_disc || st == Status::bad_archive || st == Status::no_update || st == Status::no_update_data || st == Status::no_added_data || st == Status::no_eboot || st == Status::encrypted || st == Status::other_copy || st == Status::not_elf) check(); } break;
     }
     return DefWindowProcW(h, m, w, l);
 }

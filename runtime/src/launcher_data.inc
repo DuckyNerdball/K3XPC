@@ -223,7 +223,7 @@ void check() {
                 r.combined = root / "userdata/update" / r.sfo.title_id; const ULONGLONG t0 = GetTickCount64(); ok = combine(u.folder, u.elf, p.data.folder, r.combined, papers ? "" : update_sfo_for(r.sfo.title_id), r.detail); kz_log("launcher: combined in %.1f s%s%s", (GetTickCount64() - t0) / 1000.0, ok ? "" : ": ", ok ? "" : r.detail.c_str()); if (!ok) r.status = Status::no_update_data; r.eboot = r.combined / "USRDIR/EBOOT.elf"; }
             if (ok) r.status = !game_build_current(root, r.eboot, root / "game") ? Status::needs_build : game_shaders_ready(root / "game", root / "userdata/gpu", packs_id(r.dlc.file)) ? Status::ready : Status::needs_shaders;
         }
-        if (r.iso.empty() && (r.status == Status::ready || r.status == Status::needs_build)) r.films = films3d_find(r.ps3_game); // what the launcher can offer to remove (films3d.h)
+        if (r.iso.empty() && (r.status == Status::ready || r.status == Status::needs_build || r.status == Status::needs_shaders)) r.films = films3d_find(r.ps3_game); // what the launcher can offer to remove (films3d.h)
         std::lock_guard g(info_lock); if (serial == check_serial) info = r;
     } catch (const std::exception& e) { kz_log("launcher: looking through %s failed: %s", utf8(data_folder).c_str(), e.what()); Info r; r.status = Status::no_game; std::lock_guard g(info_lock); if (serial == check_serial) info = r; } }).detach();
 }

@@ -591,7 +591,12 @@ static void draw_now() {
         kz_log("  bounds %u %g..%g, stencil %u func %u ref %02X mask %02X write %02X ops %u %u %u, blend %08X, colour mask %08X", s.bounds_test, s.bounds_min, s.bounds_max, s.stencil_test, s.st_func[0], s.st_ref[0], s.st_cmp_mask[0], s.st_write_mask[0], s.st_fail[0], s.st_zfail[0], s.st_pass[0], R(BLEND_ENABLE), R(COLOR_MASK));
     if (range.second && total_draws + frame_stats.draws >= range.first && total_draws + frame_stats.draws <= range.second) if (const char* dir = getenv("KZ_DRAW_LOG_FP")) { // the fragment program's bytes, for tools/shaders
         char name[512]; snprintf(name, sizeof name, "%s/%016llX.fp", dir, (unsigned long long)fprog->hash); if (FILE* f = fopen(name, "wb")) { fwrite(guest(fp_ea), 1, fi.size, f); fclose(f); } }
+    if (range.second && total_draws + frame_stats.draws >= range.first && total_draws + frame_stats.draws <= range.second) if (const char* dir = getenv("KZ_DRAW_LOG_FP")) { // the vertex program as it was sent, all vertex constants, and what the first vertices hold
+        char name[512]; snprintf(name, sizeof name, "%s/%016llX.vp", dir, (unsigned long long)vprog->hash); if (FILE* f = fopen(name, "wb")) { for (u32 i = R(VP_START) * 4; i < 2048; i++) { u32 w = __builtin_bswap32(vp_mem[i]); fwrite(&w, 4, 1, f); if ((i & 3) == 3 && vp_mem[i] & 1) break; } fclose(f); }
+        snprintf(name, sizeof name, "%s/%llu.vc", dir, (unsigned long long)(total_draws + frame_stats.draws)); if (FILE* f = fopen(name, "wb")) { fwrite(consts, 1, sizeof consts, f); fclose(f); }
+        for (u32 m = vi.in_mask; m; m &= m - 1) { const u32 n = __builtin_ctz(m), f = R(VTXFMT + n * 4); if (!(f >> 4 & 15) || use_inline || imm) kz_log("  attribute %u: no array, value %g %g %g %g", n, attr_value[n][0], attr_value[n][1], attr_value[n][2], attr_value[n][3]); else { std::string x; char b[16]; for (u32 v = 0; v < 2; v++) { const u8* q = guest(start[n] + (ix.lo + v) * (f >> 8 & 255)); for (u32 c = 0; c < attr_bytes(f & 15, f >> 4 & 15); c++) snprintf(b, sizeof b, "%02X", q[c]), x += b; x += ' '; } kz_log("  attribute %u: %08X format %08X, vertices from %u: %s", n, start[n], f, ix.lo, x.c_str()); } } }
     if (range.second && total_draws + frame_stats.draws >= range.first && total_draws + frame_stats.draws <= range.second) for (u32 m = fi.tex_mask; m; m &= m - 1) { const u32 n = __builtin_ctz(m); const Unit& u = units[n]; // and what each unit reads
+        if (const char* dir = getenv("KZ_DRAW_LOG_TEX")) { const u32 ea = dma_ea(0xFEED0000 + ((u.r[1] & 3) == 2), u.r[0], "texture"), k = u.r[1] >> 8 & 0x1F, bytes = (u.r[6] >> 16) * (u.r[6] & 0xFFFF) / (k == 6 ? 2 : 1) * (k == 5 ? 4 : 1); char name[512]; snprintf(name, sizeof name, "%s/%08X_%02X_%ux%u.tex", dir, ea, k, u.r[6] >> 16, u.r[6] & 0xFFFF); if (FILE* f = fopen(name, "wb")) { fwrite(guest(ea), 1, bytes, f); fclose(f); } } // its largest level as it lies in guest memory
         kz_log("  unit %u: %08X format %02X %ux%u remap %08X filter %08X, kind %02X, image %ux%u x%u fmt %d", n, u.r[0], u.r[1] >> 8 & 0xFF, u.r[6] >> 16, u.r[6] & 0xFFFF, u.r[4], u.r[5], u.kind, u.image ? u.image->w : 0, u.image ? u.image->h : 0, u.image ? u.image->samples : 0, u.image ? (int)u.image->fmt : 0); }
     dc.pipe = pipeline_get(k); if (!dc.pipe) throw BadAddress{ "pipeline (one that stopped this graphics driver)", 0 }; dc.tex = texture_set(tb, fi.tex_mask); dc.vs_off = vu.off; dc.fs_off = fu.off; dc.count = ix.count; dc.index = ix.bytes; dc.index_off = ix.off; dc.first = ix.bytes ? 0 : ix.lo;
     if (cur->query_count >= QUERIES_PER_BATCH) kz_fatal(nullptr, "gpu: more than %u pixel counts in one batch", QUERIES_PER_BATCH);
@@ -844,6 +849,17 @@ static void long_frame(u64 now) {
     }
     usual += (std::min(ms, 40.) - usual) * .1; memcpy(o, v, sizeof o);
 }
+// OPTIONS > DISPLAY > BRIGHTNESS (cellVideoOutSetGamma, sysutil.cpp): the console raises what goes to the screen to this power, films and menus too; 0.8 is brightest, 1.2 darkest. Until 29 December 2026
+// nothing used it and the slider did nothing (GitHub issue 15). In the middle, 1, the picture is left alone. The picture goes into an image of its own: the game's own one stays as the game drew it.
+}
+std::atomic<float> kz_display_gamma{ 1.0f };
+namespace rsx {
+static Image* with_brightness(Image* i) {
+    static const float fixed = [] { const char* e = getenv("KZ_GAMMA"); return e ? (float)atof(e) : 0.f; }(); static Image* made; const float g = fixed ? fixed : kz_display_gamma.load(); // KZ_GAMMA: tests
+    if (g == 1.0f) { if (made && made != shown_image) { image_release(made); made = nullptr; } return i; }
+    if (made && (made->w != i->w || made->h != i->h)) { if (shown_image == made) shown_image = nullptr; image_release(made); made = nullptr; } if (!made) made = color_image(VK_FORMAT_B8G8R8A8_UNORM, i->w, i->h);
+    UtilPush p; p.flags = 1024; p.color[0] = g; convert(U_TEXEL_ORDER, made, i, p, false, 0); i->last_batch = made->last_batch = cur->id; return made;
+}
 void backend_flip(u32 offset, u32 pitch, u32 w, u32 h) {
     u32 ea = LOCAL_EA + offset; pass_end(); Image* i = nullptr; bool drawn = false; flip_count++;
     if (static const auto wl = [] { u32 a = 0, b = 0; if (const char* e = getenv("KZ_WATCH_LOG")) sscanf(e, "%x,%x", &a, &b); return std::pair{ a, b }; }(); wl.second) { // tests: when the content of these pages changes
@@ -851,6 +867,7 @@ void backend_flip(u32 offset, u32 pitch, u32 w, u32 h) {
     if (static const char* bf = getenv("KZ_BUG_FILE"); bf && flip_count % 30 == 0) { extern std::atomic<bool> kz_bug_key; std::error_code ec; if (std::filesystem::remove(bf, ec)) kz_bug_key = true; } // tests: creating this file acts as F9 (KZ_BUGS)
     if (Surface* s = surface_find(ea, pitch * (h - 1) + w * 4); s && s->samples() == 1 && !s->zfmt && s->pitch == pitch && s->bpp == 4) { surface_prepare(s, false); i = s->native; drawn = true; cur->present.scene = hdr_scene(s); }
     else { TexDesc d; d.ea = ea; d.pitch = pitch; d.w = (u16)w; d.h = (u16)h; d.fmt = 0x85; d.linear = 1; i = texture_get(d); }
+    i = with_brightness(i);
     if (!kz_shot_now.empty()) { image_to_bmp(i, kz_shot_now.c_str()); if (kz_shot_more) { const std::string b = kz_shot_now.substr(0, kz_shot_now.rfind('.')); surfaces_to_files(b); textures_check(b + "_textures.bin"); } kz_shot_now.clear(); }
     if (shot_every && flip_count % shot_every == 0) { char n[32]; snprintf(n, sizeof n, "/%06llu.bmp", flip_count); image_to_bmp(i, (shot_dir + n).c_str()); }
     { // tests: KZ_SHOT_FROM / KZ_SHOT_TO (seconds since the first frame): every frame in that window

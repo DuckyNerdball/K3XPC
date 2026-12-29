@@ -14,4 +14,5 @@ void main() {
     if (max(abs(high24(texelFetch(src, min(q + ivec2(1, 0), e), 0)) - d), abs(high24(texelFetch(src, min(q + ivec2(0, 1), e), 0)) - d)) < 8.0) { o.a = float(b.a + b.r - b.g & 255) / 255.0; o.r = float(2 * b.a & 255) / 255.0; }
   }
   if ((flags & 256) != 0) o = o.argb;
+  if ((flags & 1024) != 0) o.rgb = pow(o.rgb, color.xxx); // the brightness setting (state.cpp, with_brightness)
 }

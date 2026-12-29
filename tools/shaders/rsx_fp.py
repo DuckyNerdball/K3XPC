@@ -323,8 +323,8 @@ def glsl(code, control, patched=None, dims=None, mrt=4):
                  'PKB': 'vec4(uintBitsToFloat(packUnorm4x8({0})))', 'UPB': 'unpackUnorm4x8(floatBitsToUint(({0}).x))',
                  'PK16': 'vec4(uintBitsToFloat(packSnorm2x16(({0}).xy)))',
                  'UP16': 'unpackSnorm2x16(floatBitsToUint(({0}).x)).xyxy',
-                 'PKG': 'vec4(uintBitsToFloat(packUnorm4x8(to_srgb({0}))))',
-                 'UPG': 'to_linear(unpackUnorm4x8(floatBitsToUint(({0}).x)))',
+                 'PKG': 'vec4(uintBitsToFloat(packUnorm4x8(to_srgb4(clamp({0}, 0.0, 1.0)))))',
+                 'UPG': 'to_linear4(unpackUnorm4x8(floatBitsToUint(({0}).x)))',
                  'POW': 'vec4(pow(({0}).x, ({1}).x))', 'REFL': 'refl({0}, {1})', 'NRM': 'nrm({0})',
                  'DIV': '{0} / ({1}).x', 'DIVSQ': '{0} * inversesqrt(abs(({1}).x))'}[op].format(a, b, c)
         if op in ('DDX', 'DDY', 'PK4', 'PK16', 'PKG', 'UPG', 'PKB', 'UPB', 'PK2', 'UP2', 'UP4', 'UP16'):
@@ -456,4 +456,6 @@ vec4 to_srgb(vec4 v) {
 vec4 to_linear(vec4 v) {
   return vec4(mix(pow((v.rgb + 0.055) / 1.055, vec3(2.4)), v.rgb / 12.92, lessThanEqual(v.rgb, vec3(0.04045))), v.a);
 }
+vec4 to_srgb4(vec4 v) { return vec4(to_srgb(v).rgb, to_srgb(v.aaaa).r); } // PKG and UPG: all four values
+vec4 to_linear4(vec4 v) { return vec4(to_linear(v).rgb, to_linear(v.aaaa).r); }
 '''

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """make_zip.py [FOLDER] [ZIP]: the package as one zip with everything under K3XPC/, and a check that nothing of a game is in it. The updater expects this layout (runtime/src/updater.cpp)."""
 import hashlib, os, re, sys, time, zipfile
-src, out = (sys.argv[1:] + ['build/package/K3XPC', 'build/package/K3XPC-1.0.4.zip'][len(sys.argv) - 1:])[:2]
+src, out = (sys.argv[1:] + ['build/package/K3XPC', 'build/package/K3XPC-1.0.5.zip'][len(sys.argv) - 1:])[:2]
 files = sorted(os.path.relpath(os.path.join(d, f), src).replace(os.sep, '/') for d, _, fs in os.walk(src) for f in fs)
 bad = [f for f in files if re.search(r'pipelines_known|pipelines\.bin|programs_ahead|driver_cache|\.psarc|\.elf$|EBOOT|\.edat|\.sprx|PIC1|ICON0|\.kzc|\.foz|\.spv|userdata|^game/|\.log$|__pycache__/(?!.*toolchain)|k2x', f, re.I) and not f.startswith('toolchain/')]
 assert not bad, bad
