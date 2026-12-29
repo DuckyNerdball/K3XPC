@@ -1,0 +1,21 @@
+Put your own copy of Killzone 3 in this folder, in folders of any name:
+
+  1. The game: the disc copied to your PC, the folder that holds PS3_GAME (USA BCUS98234 or Europe BCES01007).
+     A decrypted .iso of the disc works too. Leave it as it is, K3XPC reads the game from it.
+  2. Update 1.14, extracted (a folder with PARAM.SFO and USRDIR), with its EBOOT decrypted and saved as USRDIR\EBOOT.elf.
+     Its folders patch_data_ps3_sp and patch_data_ps3_mp must be in USRDIR too. K3XPC does not decrypt anything.
+  3. The update's added data, decrypted. The update has it encrypted, as USRDIR\added_data_ps3.psarc.edat: save your decrypted
+     copy beside it, as USRDIR\added_data_ps3.psarc. BOTZONE needs it for the update's versions of the multiplayer maps.
+
+Optional: the map packs (DLC), dlc_1_data_ps3.psarc, dlc_2_data_ps3.psarc and dlc_3_data_ps3.psarc, decrypted, in any folder in here.
+BOTZONE has their maps then. One or two of them are fine too, and without them nothing else changes.
+
+For example:
+  UPDATE AND GAME DATA HERE\Killzone 3\PS3_GAME
+  UPDATE AND GAME DATA HERE\Update 1.14\USRDIR\EBOOT.elf
+  UPDATE AND GAME DATA HERE\Update 1.14\USRDIR\added_data_ps3.psarc
+  UPDATE AND GAME DATA HERE\DLC\dlc_1_data_ps3.psarc
+
+Other discs of Killzone 3 (Asia) have not been tested. They work if their own update 1.14 holds the same game code; K3XPC checks it.
+
+Then press SCAN AGAIN in K3XPC (or start it again). K3XPC only reads these files: it never changes them.

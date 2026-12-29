@@ -1,0 +1,111 @@
+#version 450
+// Killzone 3's post effects at a higher resolution than the console's (GRAPHICS > POST PROCESS RESOLUTION; gpu/post_kz3_plan.h: lift(), docs/POST_KZ3.md). Only what has fine detail is made
+// here: how far out of focus a pixel is, motion blur, depth of field, the bloom laid over them and the vignette, S times 640x360. Bloom, reflections, grain and the exposure meter stay
+// the console's, in `m` (post_kz3_fx.comp). What reaches a distance in pixels reaches S times as far with more samples on the way, so the effects keep their size on the screen.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(constant_id = 0) const int OP = 0;
+layout(constant_id = 1) const float SHAPE = 1.0; // as in post_kz3_fx.comp
+layout(constant_id = 2) const int S = 2;
+layout(constant_id = 3) const int DIRECT = 0; // 1: the colours and how far out of focus are read from pictures (bindings 10 to 12), not from copies in `x`, which then only holds the smaller pictures
+layout(set = 0, binding = 2) readonly buffer K { uint work[]; };  // the frame, after MLAA or, where ANTI-ALIASING is off, as it was
+layout(set = 0, binding = 8, rgba8) uniform writeonly image2D shown;
+layout(set = 0, binding = 10) uniform sampler2D colour_picture;  // as the RSX drew it
+layout(set = 0, binding = 11) uniform sampler2D fuzzy_picture;   // its alpha: what the RSX drew of how far out of focus a pixel is
+layout(set = 0, binding = 12, r8) uniform image2D fuzz;           // the same with the console's added (FUZZ)
+#define ROUND vec2(min(1.0, 1.0 / SHAPE), min(1.0, SHAPE))
+layout(set = 0, binding = 3) buffer E { uint e[]; };         // the picture of the effects, premultiplied, its alpha says how much it covers
+layout(set = 0, binding = 4) buffer X { uint x[]; };         // the colours (W x H), how far out of focus (W x H, alpha), and the smaller pictures for large discs
+layout(set = 0, binding = 7) readonly buffer M { uint m[]; }; // the console's sizes
+layout(push_constant) uniform P { int src, ss, sw, sh, dst, ds, w, h, src2, ss2, sw2, sh2, kind, param, wide, pic, tw, th; }; // src: in m; w, h: what is made; sw2, sh2: W and H where that differs
+const int ZERO = 0, FUZZ = 1, MOTION = 2, DOF = 3, FAR_SOURCE = 4, FAR_BLUR = 5, OVER = 6, VIGNETTE = 7, FUSED = 8, FUSED_FRAME = 9; // FUSED: MOTION, DOF, OVER and VIGNETTE one after the other for a pixel, each rounded as before; _FRAME: and laid over the frame of the same size, into the picture that is shown
+const int F = S > 4 ? 3 : 2; // depth of field at S > 2: large discs are worked out on a picture F times smaller
+uvec4 bytes(uint v) { return uvec4(v >> 24, v >> 16 & 255u, v >> 8 & 255u, v & 255u); } // a, r, g, b
+uint word(uvec4 c) { return c.x << 24 | c.y << 16 | c.z << 8 | c.w; }
+vec4 low_of(ivec2 p, int src, int ss, int sw, int sh) { // a picture of m between its nearest four pixels
+  const vec2 at = (vec2(p) + 0.5) * vec2(sw, sh) / vec2(w, h) - 0.5; const ivec2 q = ivec2(floor(at)); const vec2 t = at - vec2(q); vec4 c[4];
+  for (int k = 0; k < 4; k++) { const ivec2 i = clamp(q + ivec2(k & 1, k >> 1), ivec2(0), ivec2(sw - 1, sh - 1)); c[k] = vec4(bytes(m[src + i.y * ss + i.x])); }
+  return mix(mix(c[0], c[1], t.x), mix(c[2], c[3], t.x), t.y);
+}
+vec4 low(ivec2 p) { return low_of(p, src, ss, sw, sh); }
+vec4 lit(uint v) { const uvec4 c = bytes(v); return vec4(255.0, vec3(c.yzw)) * (1.0 + float(c.x) / 16.0); } // alpha says how much brighter than white a pixel is: {the weight, the colour}
+// ---- DIRECT
+vec4 lit_at(ivec2 q) { const vec4 c = floor(texelFetch(colour_picture, q, 0) * 255.0 + 0.5); return vec4(255.0, c.rgb) * (1.0 + c.a / 16.0); }
+uint fuzz_at(ivec2 q, bool drawn) { return uint((drawn ? texelFetch(fuzzy_picture, q, 0).a : imageLoad(fuzz, q).r) * 255.0 + 0.5); } // drawn: nothing was added to it
+uvec4 motion_of(ivec2 p) {
+  const vec4 v = low(p); if (v.x < 0.5) return uvec4(0);
+  const vec2 all = (v.yz - 128.0) * (6160.0 / 65536.0 * float(S)); const float far = max(abs(all.x), abs(all.y)); const int n = far < 1.0 ? 1 : clamp(int(ceil(far * 0.6)), 4, 28);
+  vec4 sum = vec4(0); for (int k = 0; k < n; k++) sum += lit_at(clamp(ivec2(floor(vec2(p) + all * ((float(k) + 0.5) / float(n) - 0.5) + 0.5)), ivec2(0), ivec2(w - 1, h - 1)));
+  return uvec4(vec4(255.0, sum.yzw * 255.0 / sum.x) * v.x / 255.0 + 0.01);
+}
+uvec4 dof_of(ivec2 p, uvec4 before, bool drawn) {
+  const int fz = int(fuzz_at(p, drawn)); if (fz == 0) return before; const vec4 was = vec4(before);
+  const float reach = float(S * fz) / 128.0, t = min(float(fz) * (1.00392163 / 256.0) * 16.0, 1.0);
+  if (S > 2 && reach >= float(F)) {
+    const int lw = (w + F - 1) / F, lh = (h + F - 1) / F, z = lw * lh * 2; const vec2 at = (vec2(p) + 0.5) / float(F) - 0.5; const ivec2 q = ivec2(floor(at)); const vec2 f = at - vec2(q); vec4 sum = vec4(0);
+    for (int k = 0; k < 4; k++) { const ivec2 d = ivec2(k & 1, k >> 1), c = clamp(q + d, ivec2(0), ivec2(lw - 1, lh - 1)); const uvec4 v = bytes(x[z + c.y * lw + c.x]); sum += vec4(1.0, vec3(v.yzw)) * float(v.x != 0u) * (d.x == 1 ? f.x : 1.0 - f.x) * (d.y == 1 ? f.y : 1.0 - f.y); }
+    if (sum.x > 0.01) return uvec4(min(was * (1.0 - t) + vec4(255.0, sum.yzw / sum.x) * t + 0.01, vec4(255))); }
+  const int n = clamp(int(ceil(reach * 0.6)), 1, 3), r = 3 * n + n / 2; const float lim = 3.3 * float(n); vec4 sum = vec4(0);
+  for (int j = -r; j <= r; j++) for (int i = -r; i <= r; i++) { if (float(i * i + j * j) > lim * lim) continue;
+    const ivec2 q = clamp(ivec2(floor(vec2(p) + vec2(i, j) * ROUND * reach / float(n) + 0.5)), ivec2(0), ivec2(w - 1, h - 1)); const uint g = fuzz_at(q, drawn); if (g != 0u) sum += lit_at(q) * float(g); }
+  return uvec4(min(was * (1.0 - t) + vec4(255.0, sum.yzw / max(sum.x, 1.0) * 255.0) * t + 0.01, vec4(255)));
+}
+void direct(ivec2 p) {
+  const int o = p.y * w + p.x; const bool drawn = (kind & 16) != 0;
+  if (OP == ZERO) imageStore(fuzz, p, vec4(0));
+  else if (OP == FUZZ) { const uint add = uint(low(p).x + 0.01), was = (kind & 4) == 0 ? 0u : fuzz_at(p, drawn); imageStore(fuzz, p, vec4(float(min(was + add, 255u)) / 255.0)); }
+  else if (OP == FAR_SOURCE) {
+    vec4 sum = vec4(0); for (int j = 0; j < F; j++) for (int i = 0; i < F; i++) { const ivec2 q = min(p * F + ivec2(i, j), ivec2(sw2 - 1, sh2 - 1)); const uint g = fuzz_at(q, drawn); if (g != 0u) sum += lit_at(q) * (float(g) / 255.0); }
+    const uvec3 c = uvec3(min(sum.yzw * 255.0 / max(sum.x, 1e-3), vec3(255)) * (1023.0 / 255.0) + 0.5); x[o * 2] = c.x << 20 | c.y << 10 | c.z; x[o * 2 + 1] = floatBitsToUint(sum.x);
+  } else if (OP == FAR_BLUR) {
+    const int z = w * h * 2; const ivec2 c = min(p * F + F / 2, ivec2(sw2 - 1, sh2 - 1)); const float reach = float(S * int(fuzz_at(c, drawn))) / (128.0 * float(F)); if (reach < 0.75) { x[z + o] = 0u; return; }
+    const int n = clamp(int(ceil(reach * 0.6)), 1, 3), r = 3 * n + n / 2; const float lim = 3.3 * float(n); vec4 sum = vec4(0);
+    for (int j = -r; j <= r; j++) for (int i = -r; i <= r; i++) { if (float(i * i + j * j) > lim * lim) continue;
+      const ivec2 q = clamp(ivec2(floor(vec2(p) + vec2(i, j) * ROUND * reach / float(n) + 0.5)), ivec2(0), ivec2(w - 1, h - 1)); const int k = (q.y * w + q.x) * 2; const uint v = x[k]; sum += vec4(1.0, vec3(v >> 20, v >> 10 & 1023u, v & 1023u)) * uintBitsToFloat(x[k + 1]); }
+    x[z + o] = word(uvec4(255, min(uvec3(sum.yzw / max(sum.x, 1e-3) * (255.0 / 1023.0) + 0.5), uvec3(255))));
+  } else { // kind: 1 MOTION (src: the velocities), 2 DOF, 4 OVER (src2: what is laid over), 8 VIGNETTE (param), 32: the frame without MLAA
+    uvec4 c = uvec4(0); if ((kind & 1) != 0) c = motion_of(p); if ((kind & 2) != 0) c = dof_of(p, c, drawn);
+    if ((kind & 4) != 0) { const vec4 b = low_of(p, src2, ss2, sw2, sh2); c = uvec4(min(vec4(c) * (1.0 - b.x / 256.0) + b + 0.01, vec4(255))); }
+    if ((kind & 8) != 0) { const vec2 q = (vec2(p) + 0.5) * 2.0 / vec2(w, h) - 1.0; const float a = uintBitsToFloat(m[param]), b = uintBitsToFloat(m[param + 1]), t = clamp((length(q) - a) / (b - a), 0.0, 1.0); const uvec4 v = bytes(m[param + 3]); const float k = t * t * float(v.w) / 255.0;
+      if (k > 0.0) c = uvec4(min(vec4(c) * (1.0 - k) + vec4(255.0, float(v.z), float(v.y), float(v.x)) * k + 0.01, vec4(255))); }
+    if (OP == FUSED) e[o] = word(c); else { const uvec4 f = bytes(work[o] | ((kind & 32) != 0 ? 0xFF000000u : 0u)); imageStore(shown, p, vec4(min((f * (256u - c.x) >> 8) + c, uvec4(255u)).wzyx) / 255.0); } // as post_kz3.comp lays it over
+  }
+}
+
+void main() {
+  const ivec2 p = ivec2(gl_GlobalInvocationID.xy); if (p.x >= w || p.y >= h) return; const int o = p.y * w + p.x, WH = w * h;
+  if (DIRECT != 0) direct(p);
+  else if (OP == ZERO) { if (kind != 0) x[WH + o] = 0u; else e[o] = 0u; }
+  else if (OP == FUZZ) { // from the console's 320x180, added to what the RSX drew (kind 4)
+    const uint add = uint(low(p).x + 0.01); x[WH + o] = min((kind == 4 ? x[WH + o] >> 24 : 0u) + add, 255u) << 24;
+  } else if (OP == MOTION) { // the console: 12 samples over 6160 / 65536 of the velocity
+    const vec4 v = low(p); if (v.x < 0.5) { e[o] = 0u; return; }
+    const vec2 all = (v.yz - 128.0) * (6160.0 / 65536.0 * float(S)); const float far = max(abs(all.x), abs(all.y)); const int n = far < 1.0 ? 1 : clamp(int(ceil(far * 0.6)), 4, 28);
+    vec4 sum = vec4(0); for (int k = 0; k < n; k++) { const ivec2 q = clamp(ivec2(floor(vec2(p) + all * ((float(k) + 0.5) / float(n) - 0.5) + 0.5)), ivec2(0), ivec2(w - 1, h - 1)); sum += lit(x[q.y * w + q.x]); }
+    e[o] = word(uvec4(vec4(255.0, sum.yzw * 255.0 / sum.x) * v.x / 255.0 + 0.01));
+  } else if (OP == DOF) { // the pixel and what lies around it in a disc whose size is how far out of focus the pixel is; each counts by its brightness and by how far out of focus it is
+    const int fz = int(x[WH + o] >> 24); if (fz == 0) return; const vec4 was = vec4(bytes(e[o]));
+    const float reach = float(S * fz) / 128.0, t = min(float(fz) * (1.00392163 / 256.0) * 16.0, 1.0); // reach: between two points of the console's disc, in pixels
+    if (S > 2 && reach >= float(F)) { // a large disc: from the smaller picture, between its nearest four that have one
+      const int lw = (w + F - 1) / F, lh = (h + F - 1) / F, z = WH * 2 + lw * lh * 2; const vec2 at = (vec2(p) + 0.5) / float(F) - 0.5; const ivec2 q = ivec2(floor(at)); const vec2 f = at - vec2(q); vec4 sum = vec4(0);
+      for (int k = 0; k < 4; k++) { const ivec2 d = ivec2(k & 1, k >> 1), c = clamp(q + d, ivec2(0), ivec2(lw - 1, lh - 1)); const uvec4 v = bytes(x[z + c.y * lw + c.x]); sum += vec4(1.0, vec3(v.yzw)) * float(v.x != 0u) * (d.x == 1 ? f.x : 1.0 - f.x) * (d.y == 1 ? f.y : 1.0 - f.y); }
+      if (sum.x > 0.01) { e[o] = word(uvec4(min(was * (1.0 - t) + vec4(255.0, sum.yzw / sum.x) * t + 0.01, vec4(255)))); return; } }
+    const int n = clamp(int(ceil(reach * 0.6)), 1, 3), r = 3 * n + n / 2; const float lim = 3.3 * float(n); vec4 sum = vec4(0); // n: grid lines for each of the console's
+    for (int j = -r; j <= r; j++) for (int i = -r; i <= r; i++) { if (float(i * i + j * j) > lim * lim) continue;
+      const ivec2 q = clamp(ivec2(floor(vec2(p) + vec2(i, j) * ROUND * reach / float(n) + 0.5)), ivec2(0), ivec2(w - 1, h - 1)); const int k = q.y * w + q.x; sum += lit(x[k]) * float(x[WH + k] >> 24); }
+    e[o] = word(uvec4(min(was * (1.0 - t) + vec4(255.0, sum.yzw / max(sum.x, 1.0) * 255.0) * t + 0.01, vec4(255))));
+  } else if (OP == FAR_SOURCE) { // the mean of F x F pixels as the disc weighs them: {the colour, 10 bits each; the weight}
+    const int W = sw2, H = sh2; vec4 sum = vec4(0); for (int j = 0; j < F; j++) for (int i = 0; i < F; i++) { const ivec2 q = min(p * F + ivec2(i, j), ivec2(W - 1, H - 1)); const int k = q.y * W + q.x; const uint g = x[W * H + k] >> 24; if (g != 0u) sum += lit(x[k]) * (float(g) / 255.0); }
+    const uvec3 c = uvec3(min(sum.yzw * 255.0 / max(sum.x, 1e-3), vec3(255)) * (1023.0 / 255.0) + 0.5); const int k = W * H * 2 + o * 2; x[k] = c.x << 20 | c.y << 10 | c.z; x[k + 1] = floatBitsToUint(sum.x);
+  } else if (OP == FAR_BLUR) { // the disc on that picture; alpha says whether there is one
+    const int W = sw2, H = sh2, a = W * H * 2, z = a + WH * 2; const ivec2 c = min(p * F + F / 2, ivec2(W - 1, H - 1)); const float reach = float(S * int(x[W * H + c.y * W + c.x] >> 24)) / (128.0 * float(F)); if (reach < 0.75) { x[z + o] = 0u; return; }
+    const int n = clamp(int(ceil(reach * 0.6)), 1, 3), r = 3 * n + n / 2; const float lim = 3.3 * float(n); vec4 sum = vec4(0);
+    for (int j = -r; j <= r; j++) for (int i = -r; i <= r; i++) { if (float(i * i + j * j) > lim * lim) continue;
+      const ivec2 q = clamp(ivec2(floor(vec2(p) + vec2(i, j) * ROUND * reach / float(n) + 0.5)), ivec2(0), ivec2(w - 1, h - 1)); const int k = a + (q.y * w + q.x) * 2; const uint v = x[k]; sum += vec4(1.0, vec3(v >> 20, v >> 10 & 1023u, v & 1023u)) * uintBitsToFloat(x[k + 1]); }
+    x[z + o] = word(uvec4(255, min(uvec3(sum.yzw / max(sum.x, 1e-3) * (255.0 / 1023.0) + 0.5), uvec3(255))));
+  } else if (OP == OVER) { // laid over what is there by its alpha
+    const vec4 b = low(p); e[o] = word(uvec4(min(vec4(bytes(e[o])) * (1.0 - b.x / 256.0) + b + 0.01, vec4(255))));
+  } else if (OP == VIGNETTE) { // towards a colour by the distance from the middle
+    const vec2 q = (vec2(p) + 0.5) * 2.0 / vec2(w, h) - 1.0; const float a = uintBitsToFloat(m[param]), b = uintBitsToFloat(m[param + 1]), t = clamp((length(q) - a) / (b - a), 0.0, 1.0); const uvec4 c = bytes(m[param + 3]); const float k = t * t * float(c.w) / 255.0;
+    if (k > 0.0) e[o] = word(uvec4(min(vec4(bytes(e[o])) * (1.0 - k) + vec4(255.0, float(c.z), float(c.y), float(c.x)) * k + 0.01, vec4(255))));
+  }
+}

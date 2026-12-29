@@ -149,6 +149,10 @@ Windows may say it doesn't know K3XPC ("Windows protected your PC"). It is a new
 
 Press **F9** while you see it, then [open an issue](../../issues) with the picture from `userdata\bug_reports` and the log `userdata\k3xpc.log`. Please don't post the recording beside it: it contains parts of the game.
 
+## Source code
+
+Everything written for the port is in this repository, and as a zip with each release. It holds nothing of the game. How to build it: [docs/BUILD.md](docs/BUILD.md).
+
 ---
 
 *Killzone is a trademark of Sony Interactive Entertainment. K3XPC is a fan project, not made or endorsed by Sony Interactive Entertainment or Guerrilla Games. The download contains no part of the game.*

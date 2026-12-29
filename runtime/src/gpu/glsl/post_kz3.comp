@@ -1,0 +1,36 @@
+#version 450
+// Killzone 3: what its SPUs do to the whole picture after MLAA, at the internal resolution (gpu/post_kz3.cpp, docs/POST_KZ3.md).
+// Pixels are words A << 24 | R << 16 | G << 8 | B (B8G8R8A8 in memory).
+// UPSAMPLE (Gfx.Post.Upsample, wws27, over the frame): the picture of depth of field and motion blur, 640x360 with premultiplied colour, is made twice
+// as large with weights 3:1 between neighbours in both directions, summed as integers and divided once, and laid over the frame by its alpha:
+//   e = (9 c + 3 a + 3 b + d) >> 4, out = (frame * (256 - e.alpha) >> 8) + e, every channel, alpha too.
+// Bit for bit what the SPUs make, on every pixel of four recorded frames (tools/post_kz3). At a larger frame the same filter (bilinear through the
+// pixel centres) reaches the new pixels; at 1280x720 its weights are exactly 9, 3, 3, 1 sixteenths.
+// COPY: the scene as it is (binding 2 after MLAA's first stage: a frame for which no graph came).
+// TO_IMAGE 1 (the port): the result goes into the picture the last draws sample (binding 8); 0: into a buffer (binding 4).
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(constant_id = 0) const int OP = 0;
+const int UPSAMPLE = 0, COPY = 1, UPSAMPLE_PLAIN = 2; // PLAIN: without MLAA, over the scene as it is
+layout(set = 0, binding = 3) readonly buffer Eff { uint eff[]; };       // the effects' picture, ew x eh, row length ep words
+layout(set = 0, binding = 4) writeonly buffer Out { uint outp[]; };
+layout(constant_id = 1) const int TO_IMAGE = 0;
+layout(set = 0, binding = 2) readonly buffer Work { uint work[]; };
+layout(set = 0, binding = 8, rgba8) uniform writeonly image2D shown;
+layout(push_constant) uniform P { int w, h, ew, eh, ep; };
+
+uvec4 bytes(uint v) { return uvec4(v >> 24, v >> 16 & 255u, v >> 8 & 255u, v & 255u); }
+uint word(uvec4 c) { return c.x << 24 | c.y << 16 | c.z << 8 | c.w; }
+void put(ivec2 p, uvec4 c) { if (TO_IMAGE != 0) imageStore(shown, p, vec4(c.wzyx) / 255.0); /* the picture's bytes are B, G, R, A, as the last draws read them; written here as R8G8B8A8 */ else outp[p.y * w + p.x] = word(c); } // c: a, r, g, b
+uvec4 e_at(int x, int y) { return bytes(eff[clamp(y, 0, eh - 1) * ep + clamp(x, 0, ew - 1)]); }
+
+void main() {
+  const ivec2 p = ivec2(gl_GlobalInvocationID.xy); if (p.x >= w || p.y >= h) return;
+  if (OP == COPY) { put(p, bytes(work[p.y * w + p.x] | 0xFF000000u)); return; }
+  const uint f = OP == UPSAMPLE_PLAIN ? work[p.y * w + p.x] | 0xFF000000u : work[p.y * w + p.x];
+  // where this pixel's centre falls in the effects' picture, in sixteenths of a pixel at 1280x720 (exact there) and in finer steps above
+  const float fx = (float(p.x) + 0.5) * float(ew) / float(w) - 0.5, fy = (float(p.y) + 0.5) * float(eh) / float(h) - 0.5;
+  const int x0 = int(floor(fx)), y0 = int(floor(fy)); const float tx = fx - float(x0), ty = fy - float(y0);
+  const vec4 sum = (1.0 - ty) * ((1.0 - tx) * vec4(e_at(x0, y0)) + tx * vec4(e_at(x0 + 1, y0))) + ty * ((1.0 - tx) * vec4(e_at(x0, y0 + 1)) + tx * vec4(e_at(x0 + 1, y0 + 1)));
+  const uvec4 e = uvec4(floor(sum + 1e-4)), m = bytes(f);   // at 1280x720 sum is a whole number of sixteenths, so floor is the SPU's shift
+  put(p, min((m * (256u - e.x) >> 8) + e, uvec4(255u)));
+}

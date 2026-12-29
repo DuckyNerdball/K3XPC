@@ -1,0 +1,58 @@
+# Build
+
+## From this source to K3XPC.exe (Windows, Git Bash, in the folder with CMakeLists.txt)
+Needs Visual Studio 2022 Build Tools with the clang-cl (19.1.5), CMake and Windows SDK components, the Vulkan SDK (`VULKAN_SDK`, or C:/VulkanSDK/1.4.363.0) and Python 3. `env.sh` holds the versions and folders of the compiler: change them there if yours differ.
+
+    bash tools/package/get_toolchain.sh     # downloads and checks the compiler and Python that go into the package (build/toolchain)
+    bash tools/package/make_package.sh      # builds K3XPC.exe and lays out build/package/K3XPC
+    python tools/package/make_zip.py        # the same as one zip
+
+No game files are needed for this. The game's code is translated and built from your own copy when K3XPC.exe is started (LAUNCHER.md).
+
+# Development builds, as in Killzone 2's port
+What follows is from K2XPC and describes its build step by step; the folders and EBOOT are Killzone 2's.
+
+Needs VS 2022 BuildTools with the clang-cl, CMake and Windows SDK components, plus Python 3.
+
+    . ./env.sh
+    mkdir -p build/tools
+    clang-cl -nologo -std:c++20 -O2 -EHsc -D_CRT_SECURE_NO_WARNINGS tools/ppurecomp/main.cpp tools/ppurecomp/emit.cpp tools/ppurecomp/regs.cpp -Febuild/tools/ppurecomp.exe -Fobuild/tools/
+    ./build/tools/ppurecomp.exe "../Killzone 2  BCES00081/PS3_GAME/USRDIR/EBOOT.elf" generated/ppu tools/ppurecomp/hooks.txt
+    python tools/nidgen.py generated/ppu/ppu_table.cpp tools/names.txt runtime/src/nid_names.inc
+    cmake -S . -B build/rel -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang-cl
+    bash run.sh
+
+`hooks.txt` lists engine functions the runtime replaces: the recompiled one is then called `orig_X`, and `sub_X` is native. Running the recompiler again touches only files that change.
+
+Use dash-style flags with clang-cl: Git Bash rewrites /flags into paths.
+
+The renderer needs the Vulkan SDK at build time (VULKAN_SDK, default C:/VulkanSDK/1.4.363.0). Once, after the shader extraction in GRAPHICS.md:
+
+    python tools/shaders/pack.py gamedata/shaders/shaders.pkl gamedata/shaders/programs.bin
+
+Renderer tests: `bash tests/rsx/run.sh`. Switches are in RENDERER.md.
+
+## Play
+Build with `run.sh`, then start `Play Killzone 2.cmd`. F11 or Alt+Enter: window or fullscreen. Closing the window quits. Messages go to `last_run.log`.
+
+## Runtime with counts (profile-guided)
+**Killzone 3:** the counts are `tools/pgo/runtime_k3.profdata` (CMake's default), made by `bash build/pgo.sh` (two minutes of play). `build/svc` is configured with `-DKZ_PGO_RT=use` since
+21 December 2026: the same view at the checkpoint, two runs each by turns: 286.8 against 284.4 fps, the slowest 1 % 178.7 against 167.5. Renew them after larger changes to the renderer.
+What follows is Killzone 2's way.
+
+The package exe is built with `-DKZ_PGO_RT=use` and `tools/pgo/runtime.profdata`. To renew the counts after larger changes: configure `build/rt_gen` with `-DKZ_PGO_RT=gen`, run
+`EXE=build/rt_gen/kz2.exe python tools/bench/sands.py pg KZ_PGO_OUT=build/pgo_raw/rt.profraw`, then `llvm-profdata merge --sparse -o tools/pgo/runtime.profdata build/pgo_raw/rt.profraw`. Old counts do no harm: functions that changed are built without.
+
+New hooks need three lists: `tools/ppurecomp/hooks.txt`, `runtime/game/k2xpc_game.def` (what the runtime calls) and `runtime/game/exe_exports.txt` (the hook itself); then run the recompiler, `cmake build/svc` and build `kz2 k2xpc_game`. `tools/bench/fnof.py ADDR` prints the recompiled function that contains an address.
+`build/ref/rsxreplay.exe` is the renderer pictures are compared with (`tools/bench/replaycmp.sh HEIGHT`); copy a known good build there before changing the renderer.
+
+## Game module with counts (27 December 2026, Killzone 3)
+`-DKZ_PGO_GAME=use` builds the translated game code (PPU and SPU) with `tools/pgo/game_k3.profdata`; `build/svc` is configured so. Empty (the default) needs no counts. To renew them after larger changes to the generated code:
+configure `build/game_gen` with `-DKZ_PGO_GAME=gen`, build `k2xpc_game`, copy it with `build/svc/kz2.exe` to `build/pgo_run`, run `bash build/pgo_game.sh NAME` (the plaza route) and `bash build/pgo_sections.sh NAME "2 1" "3 3" ..` (sections, four
+at a time), then `llvm-profdata merge --sparse -weighted-input=4,ROUTE.profdata SECTIONS.. -o tools/pgo/game_k3.profdata`. The present counts: the route and Evacuation Orders 1, Pyrrhus Evac 3, Six Months On 2, Icy Incursion 3, Stahl Arms 1,
+Scrapyard 2, The Reckoning 2, Interception 1. `KZ_GAME_ORDER` (functions in the order of `tools/pgo/order.py`) brought nothing and is not used. The runtime's counts were renewed the same day.
+Comparing builds: `build/exeab.sh` (checkpoint) and `build/secab.sh` (any section), by turns. A run cut off by a time limit leaves its game running, and the next one in the same folder is then slow: `build/killmine.sh` first.
+
+## The package (K3XPC, 28 December 2026)
+`bash tools/package/make_package.sh` builds `build/pkg` (`-DK2XPC_PACKAGE=ON`: K3XPC.exe, K3XPC Skip Launcher.exe, ppurecomp.exe) and lays out `build/package/K3XPC`; `python tools/package/make_zip.py` checks it for game data and makes `build/package/K3XPC-1.0.0.zip`.
+The version is in `runtime/res/*.rc`. After new pipelines have been met in play: `kz2 --make-list runtime/game/shaders/pipelines.k3x play/pipelines_known.bin play/userdata/gpu/pipelines.bin` first (LAUNCHER.md).

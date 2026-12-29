@@ -1,0 +1,561 @@
+#version 450
+// Killzone 3's SPU MLAA (wws31 + wws30, update 1.14) on the GPU, for any W x H. Exact: the same result as tools/post_kz3/mlaa_ref.py
+// (whose 0x8630 is decoded), checked on the GPU with tests/post_kz3/gpu_mlaa.cpp + tools/post_kz3/check_gpu.py. The algorithm:
+// docs/POST_KZ3.md "MLAA"; this parallel form of it: docs/POST_KZ3.md "MLAA on the GPU".
+//
+// Lines and positions: pass 1 works on columns (line x, position y), pass 2 on rows (line y, position x); pair a = lines (a, a + 1).
+// Buffers (binding: contents, size in uints). A pixel is A << 24 | R << 16 | G << 8 | B; "flags" = the edge flags in A.
+//   0 scene, W*H, row-major (read only)
+//   1 result, W*H: stages 0-2 use it for the flags and the scene transposed (index x * H + y); stage 4 writes the result, row-major,
+//     alpha = the flags
+//   2 work, W*H, row-major: stage 0 flags and scene; stage 2 replaces the RGB by pass 1's result
+//   5 runs, 2*W*H uints and the masks: per pair and position (index a * positions + k), the descriptor of a run (at its first two
+//     positions: offsets, heights) and at its other positions the run's first position (stages 1 and 3). Behind them (from uvec2
+//     W*H on) the flags as bits, 32 positions a word, written by stage 0: for pass 1 per column and word of 32 rows two uvec2
+//     (E, P), (C, 0), then the same for pass 2 per row and word of 32 columns (mask_index). Size in bytes: kz3post::mlaa_runs_size.
+//   6 corner, 2 * max(W, H) + 3: per pair, the position after a run at position 0 (its items can reach it), else ~0 (stages 1 and 3);
+//     behind them (from max(W, H) + 1 on) the reciprocal's estimate of every length an item can have, 0 .. max(W, H) + 1, as the SPU's
+//     float (stage 0 writes it; the apply stages took it anew for every pixel of an item)
+// (3 and 4 are post_kz3.cpp's.) Dispatch, same push constants, stage = 0..4, a compute->compute barrier after each:
+//   stage 0: (ceil(W / 32), ceil(H / 32))  flags; work; result = transposed copy; the masks
+//   stage 1: (ceil(W * ceil(H / 32) / 64), 1)  pass 1 runs and descriptors: a thread per pair and word of 32 positions
+//   stage 2: (ceil(H / 64), ceil(W / 16))  pass 1 apply: a thread per position and 16 pairs; writes work
+//   stage 3: (ceil(H * ceil(W / 32) / 64), 1)  pass 2 runs and descriptors
+//   stage 4: (ceil(W / 64), ceil(H / 16))  pass 2 apply; writes the result
+// Why the masks: a run was found, measured and searched for its corners one position at a time by the thread of its first position,
+// each step waiting for a read, while the other lanes of its group idled: at 3840x2160 the two run stages took 0.57 ms each, 0.09 of
+// it for looking at every position. With the flags as bits a run is followed 32 positions a step.
+// Needs shaderInt64 (the SPU's float arithmetic is emulated with integers).
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+layout(local_size_x = 64, local_size_y = 1) in;
+layout(std430, binding = 0) readonly buffer Scene { uint scene[]; };
+layout(constant_id = 0) const int SCENE_IMAGE = 0;                  // 1 (the port): the scene is read from the picture the GPU drew (binding 9), not from binding 0
+layout(constant_id = 1) const int SPARSE = 0;                       // 1 (the port): only what the edges touch is read and written. No transposed copy; stage 2 changes `work` in place, reading the scene;
+                                                                    // stage 4 writes a tile of 64 x 16 pixels only where a pair acts in it and says so (changed_at): elsewhere the result is `work`'s
+layout(binding = 9) uniform sampler2D scene_image;
+layout(std430, binding = 1) buffer Result { uint res[]; };
+layout(std430, binding = 2) buffer Work { uint work[]; };
+layout(std430, binding = 5) buffer Runs { uvec2 runs[]; };
+layout(std430, binding = 6) buffer Corner { uint corner[]; };
+layout(push_constant) uniform P {
+    uint W, H;
+    uint stage;
+    uint threshold;   // 32: the alpha the SPU transpose writes (0x20); edges are channel differences >= threshold
+    uint wrap;        // 1: the last column's neighbour is column 1, as on the SPU (its tile layout); 0: no neighbour
+} pc;
+const int CHUNK = 16;   // pairs per thread in stages 2 and 4
+shared uint tile[32 * 33];
+
+// ARITH-BEGIN (tests/post_kz3/gpu_arith.cpp compiles the functions down to ARITH-END and tries the short forms against the general ones)
+// ---------------------------------------------------------------- SPU single precision (round toward zero, no denormals)
+// A number as sign, 64-bit magnitude m and exponent e: value = m * 2^e. pack: truncate to single precision.
+uint f_pack(uint sgn, uint64_t m, int e) {
+    if (m == 0ul) return 0u;
+    uint hi = uint(m >> 32);
+    int hb = hi != 0u ? 32 + findMSB(hi) : findMSB(uint(m));     // highest bit
+    int sh = hb - 23;                                            // keep 24 bits
+    uint mant = uint(sh >= 0 ? (m >> uint(sh)) : (m << uint(-sh)));
+    int be = e + sh + 23 + 127;                                  // biased exponent of mant * 2^(e + sh)
+    if (be <= 0) return 0u;
+    if (be > 255) return sgn | 0x7fffffffu;
+    return sgn | (uint(be) << 23) | (mant & 0x7fffffu);
+}
+uint64_t f_mant(uint a) { return (a & 0x7f800000u) == 0u ? 0ul : uint64_t((a & 0x7fffffu) | 0x800000u); }
+int f_exp(uint a) { return int((a >> 23) & 255u) - 150; }        // value = mant * 2^f_exp
+uint f_from_int(int i) { return f_pack(i < 0 ? 0x80000000u : 0u, uint64_t(abs(i)), 0); }
+uint f_mul(uint a, uint b) { return f_pack((a ^ b) & 0x80000000u, f_mant(a) * f_mant(b), f_exp(a) + f_exp(b)); }
+// a * b + c, exact then truncated toward zero. Both terms are put at a common exponent e (as low as 63 bits allow); a term whose low
+// bits fall below e is shifted right, and the bits it loses only matter as "something below": they pull the sum one step towards
+// zero when that term has the other sign than the sum (truncation of the exact value), else nothing.
+uint f_fma(uint a, uint b, uint c) {
+    uint64_t mp = f_mant(a) * f_mant(b); int ep = f_exp(a) + f_exp(b); bool np = ((a ^ b) & 0x80000000u) != 0u;
+    uint64_t mc = f_mant(c); int ec = f_exp(c); bool nc = (c & 0x80000000u) != 0u;
+    if (mp == 0ul) return mc == 0ul ? 0u : c;
+    if (mc == 0ul) return f_pack(np ? 0x80000000u : 0u, mp, ep);
+    int e = max(min(ep, ec), max(ep - 14, ec - 38));             // mp < 2^48, mc < 2^24: both fit in 62 bits at e
+    bool lostp = false, lostc = false;
+    uint64_t sp, sc;
+    if (ep >= e) sp = mp << uint(ep - e); else { int k = e - ep; sp = k >= 64 ? 0ul : mp >> uint(k); lostp = (k >= 64 ? mp : (mp & ((1ul << uint(k)) - 1ul))) != 0ul; }
+    if (ec >= e) sc = mc << uint(ec - e); else { int k = e - ec; sc = k >= 64 ? 0ul : mc >> uint(k); lostc = (k >= 64 ? mc : (mc & ((1ul << uint(k)) - 1ul))) != 0ul; }
+    int64_t v = (np ? -int64_t(sp) : int64_t(sp)) + (nc ? -int64_t(sc) : int64_t(sc));
+    bool neg = v < 0l; uint64_t m = uint64_t(neg ? -v : v);
+    if ((lostp && np != neg) || (lostc && nc != neg)) m -= 1ul;
+    return f_pack(neg ? 0x80000000u : 0u, m, e);
+}
+uint f_fnms(uint a, uint b, uint c) { return f_fma(a ^ 0x80000000u, b, c); }   // c - a * b
+uint f_cfltu16(uint a) {                                         // unsigned(a * 65536), truncated, saturated
+    if ((a & 0x80000000u) != 0u || (a & 0x7f800000u) == 0u) return 0u;
+    int e = f_exp(a) + 16; uint64_t m = f_mant(a);
+    if (e >= 9) return 0xffffffffu;
+    return uint(e >= 0 ? (m << uint(e)) : (m >> uint(-e)));
+}
+// fi(x, frest(x)) as the port computes it (mlaa_ref.f_recip): the recompiler makes the pair a host division 1/x, which truncates
+// (MXCSR = truncate|FTZ|DAZ). Not the table estimate: the harness, the ground truth, divides.
+uint f_recip(uint a) {
+    uint m = a & 0x7fffffffu, sg = a & 0x80000000u;
+    if (m < 0x00800000u) return sg | 0x7ffffc00u;
+    if (m > 0x7e7fffffu) return 0u;
+    // q = floor(2^47 / mant) (24 or 25 bits; f_pack then truncates it exactly): a float estimate, corrected with the remainder
+    uint mt = uint(f_mant(a));
+    int64_t q = int64_t(140737488355328.0 / float(mt)), r = (1l << 47) - q * int64_t(mt);
+    while (r < 0l) { q--; r += int64_t(mt); }
+    while (r >= int64_t(mt)) { q++; r -= int64_t(mt); }
+    return f_pack(sg, uint64_t(q), -f_exp(a) - 47);
+}
+uint recip_est(int n) { return f_recip(f_from_int(n)); }
+// 0x8000/0x8288: (2 - 2h) * est(1/L) in 16.16, r = recip_est(L). General form, and the same steps on the mantissas alone for the values
+// that occur (h a halfword, r a normal positive float): one product, cut to 24 bits as f_pack does, then shifted as f_cfltu16 does.
+uint slope16_general(uint h, uint r) {
+    uint t = f_pack(0u, uint64_t(131072u - 2u * h), -16);
+    return f_cfltu16(f_mul(t, r));
+}
+uint slope16_short(uint h, uint r) {
+    uint t = 131072u - 2u * h;                                    // 2 .. 131072
+    int st = 23 - findMSB(t);
+    uint64_t pm = uint64_t(t << uint(st)) * uint64_t((r & 0x7fffffu) | 0x800000u);
+    int eq = pm >= (1ul << 47) ? 24 : 23, e = eq - st + int((r >> 23) & 255u) - 150;   // the product is uint(pm >> eq) * 2^(e - 16)
+    uint m = uint(pm >> uint(eq));
+    if (e >= 9) return 0xffffffffu;
+    return e >= 0 ? m << uint(e) : (e > -32 ? m >> uint(-e) : 0u);
+}
+// r = recip_est(L). tests/post_kz3/gpu_arith.cpp tries every h and L of the short form's range against the general one.
+uint slope16_of(uint h, int L, uint r) { return (h <= 0xffffu && L >= 1 && L <= 16385) ? slope16_short(h, r) : slope16_general(h, r); }
+// 0xa060: num / den, refined reciprocal; -1 = not in [0, 1). General form: the SPU's five float steps.
+int height16_general(int num, int den) {
+    if (den == 0) return -1;
+    uint fn = f_from_int(num), fd = f_from_int(den);
+    uint est = f_recip(fd);
+    uint err = f_fnms(fd, est, 0x3f800001u);
+    uint rec = f_fma(err, est, est);
+    uint q = f_mul(rec, fn);
+    return q < 0x3f800000u ? int(f_cfltu16(q)) : -1;
+}
+// The same for num = 256 n and den = 256 d of one sign, 0 < n, d < 2^18 (every call: luma differences times a length), on the
+// mantissas: with md and mn the 24-bit mantissas of d and n,
+//   est = q1 = floor(2^47 / md);  err = 1.0000001 - d * est = (2^24 + (2^47 mod md)) / 2^47, cut to 24 bits: me = (2^24 + rem) >> 1;
+//   rec = est + err * est = q1 + floor(q1 * me / 2^46), cut to 24 bits;  q = rec * n, cut to 24 bits; then the same test and shift.
+// tests/post_kz3/gpu_arith.cpp tries all 2^36 pairs against height16_general.
+int height16_short(uint n, uint d) {
+    int sn = 23 - findMSB(n), sd = 23 - findMSB(d);
+    uint mn = n << uint(sn), md = d << uint(sd);
+    int64_t q = int64_t(140737488355328.0 / float(md)), r = (1l << 47) - q * int64_t(md);   // as f_recip: an estimate, corrected with the remainder
+    while (r < 0l) { q--; r += int64_t(md); }
+    while (r >= int64_t(md)) { q++; r -= int64_t(md); }
+    uint q1 = uint(q), me = (0x1000000u + uint(r)) >> 1;
+    uint s = q1 + uint((uint64_t(q1) * uint64_t(me)) >> 46);
+    int e = sd - sn - 47;
+    if (s >= 0x1000000u) { s >>= 1; e++; }
+    uint64_t pm = uint64_t(s) * uint64_t(mn);
+    int eq = pm >= (1ul << 47) ? 24 : 23; e += eq;               // q = uint(pm >> eq) * 2^e
+    if (e > -24) return -1;                                       // q >= 1
+    return e >= -47 ? int(uint(pm >> uint(eq)) >> uint(-e - 16)) : 0;
+}
+int height16(int num, int den) {
+    if (den == 0) return -1;
+    if (((num | den) & 255) == 0) {
+        if (num == 0) return 0;
+        if ((num < 0) != (den < 0)) return -1;                    // a negative quotient is not in [0, 1)
+        uint n = uint(abs(num)) >> 8, d = uint(abs(den)) >> 8;
+        if (n < 262144u && d < 262144u) return height16_short(n, d);
+    }
+    return height16_general(num, den);
+}
+int s16(uint v) { v &= 0xffffu; return (v & 0x8000u) != 0u ? int(v) - 0x10000 : int(v); }
+// ARITH-END
+uint recip_at() { return max(pc.W, pc.H) + 1u; }                  // corner[recip_at() + n] = recip_est(n), n <= max(W, H) + 1
+uint slope16(uint h, int L) { return slope16_of(h, L, corner[recip_at() + uint(L)]); }
+
+
+
+// ---------------------------------------------------------------- pixels
+uvec3 rgb_of(uint p) { return uvec3((p >> 16) & 255u, (p >> 8) & 255u, p & 255u); }
+uint with_rgb(uint p, uvec3 c) { return (p & 0xff000000u) | (c.r << 16) | (c.g << 8) | c.b; }
+uvec3 blend(uvec3 A, uvec3 B, uint k) {                          // byte 2 of B*256 + (A-B)*(k+1), k a signed halfword (mpya)
+    ivec3 a = ivec3(A), b = ivec3(B); int kk = s16(k) + 1;
+    return uvec3(((b * 256 + (a - b) * kk) >> 8) & 255);
+}
+
+// ---------------------------------------------------------------- one pass
+bool g_pass2;
+int NL() { return g_pass2 ? int(pc.H) : int(pc.W); }              // lines; pairs (l, l + 1) for l < NL (the last one with the line after)
+int NP() { return g_pass2 ? int(pc.W) : int(pc.H); }              // positions along a line
+uint px(int l, int k) { return g_pass2 ? work[uint(l) * pc.W + uint(k)] : SPARSE != 0 ? work[uint(k) * pc.W + uint(l)] : res[uint(l) * pc.H + uint(k)]; }   // flags << 24 | colour before the pass
+uint flags_at(int l, int k) {                                     // the alpha flags, 0 outside
+    if (k < 0 || k >= NP() || l < 0) return 0u;
+    if (l >= NL()) return (!g_pass2 && pc.wrap != 0u && l == NL()) ? pc.threshold : 0u;   // pass 1: the wrapped line keeps the transpose's alpha
+    return px(l, k) >> 24;
+}
+uint bE() { return g_pass2 ? 6u : 7u; }
+uint bC() { return g_pass2 ? 7u : 6u; }
+uint bP() { return g_pass2 ? 4u : 5u; }
+// al: 0x8630 reads position -1 from position 3 (x - 1 within the same quad, wrapped)
+uint fl(int l, int k, bool al) { return flags_at(l, (al && k == -1) ? 3 : k); }
+uint fE(int l, int k, bool al) { return (fl(l, k, al) >> bE()) & 1u; }
+uint fC(int l, int k, bool al) { return (fl(l, k, al) >> bC()) & 1u; }
+int lum(int l, int k, bool al) { return int(fl(l, k, al) & 15u); }
+// position k of line a continues the run of k - 1 (0x9100: runs of E with one polarity P)
+bool cont(int a, int k) {
+    if (k <= 0 || k >= NP()) return false;
+    uint f0 = flags_at(a, k - 1), f1 = flags_at(a, k);
+    return ((f0 & f1) >> bE() & 1u) != 0u && ((f0 ^ f1) >> bP() & 1u) == 0u;
+}
+uint run_index(int a, int k) { return uint(a) * uint(NP()) + uint(k); }
+
+// The flags as bits (stage 0 writes them): word w of line l holds positions 32 * w .. 32 * w + 31, bit 0 the first; positions
+// outside the picture are 0. Two uvec2 a word: (E, P) and (C, 0), each as this pass names its flags.
+int NW() { return (NP() + 31) >> 5; }
+uint mask_base(bool pass2) { return pc.W * pc.H + (pass2 ? 2u * pc.W * ((pc.H + 31u) >> 5) : 0u); }
+uint mask_index(int l, int w) { return mask_base(g_pass2) + 2u * (uint(l) * uint(NW()) + uint(w)); }
+uint word_valid(int w) { int n = NP() - (w << 5); return n >= 32 ? 0xffffffffu : (n <= 0 ? 0u : (1u << uint(n)) - 1u); }
+uvec2 ep_word(int a, int w) { return (w < 0 || w >= NW()) ? uvec2(0u) : runs[mask_index(a, w)]; }       // a < NL
+uint c_word(int l, int w) {                                       // as fC(l, .., false): 0 outside, the wrapped line's flags are the threshold
+    if (l < 0 || w < 0 || w >= NW()) return 0u;
+    if (l >= NL()) return (!g_pass2 && pc.wrap != 0u && l == NL() && ((pc.threshold >> bC()) & 1u) != 0u) ? word_valid(w) : 0u;
+    return runs[mask_index(l, w) + 1u].x;
+}
+// bit k: position 32 * w + k of line a continues the run of the position before it (cont)
+uint cont_word(int a, int w) {
+    uvec2 c = ep_word(a, w), p = ep_word(a, w - 1);
+    return c.x & (c.x << 1 | p.x >> 31) & ~(c.y ^ (c.y << 1 | p.y >> 31));
+}
+// the last position of the run that begins at st and has a second position
+int run_end(int a, int st) {
+    int k = st + 1, w = k >> 5; uint m = ~cont_word(a, w) & (0xffffffffu << uint(k & 31));
+    while (m == 0u) { w++; if (w >= NW()) return NP() - 1; m = ~cont_word(a, w); }
+    return min((w << 5) + findLSB(m), NP()) - 1;
+}
+uint e_word(int l, int w) {                                       // as fE(l, .., false)
+    if (l < 0 || w < 0 || w >= NW()) return 0u;
+    if (l >= NL()) return (!g_pass2 && pc.wrap != 0u && l == NL() && ((pc.threshold >> bE()) & 1u) != 0u) ? word_valid(w) : 0u;
+    return runs[mask_index(l, w)].x;
+}
+// The positions of line l that 0x8630 looks at. with = 0: those with C. Once it has a candidate, only a strong one changes anything,
+// and a candidate is weak when the line nl has no E beside it (lane_height's cnt): with = 1: C, and E of line nl at the same position;
+// with = 2: C, and E of line nl at the position after.
+uint cand_word(int l, int w, int nl, int with) {
+    uint c = c_word(l, w);
+    if (with == 0 || c == 0u) return c;
+    return c & (with == 1 ? e_word(nl, w) : (e_word(nl, w) >> 1 | e_word(nl, w + 1) << 31));
+}
+// the first such position in [x, last], else last + 1; the last one in [first, x], else first - 1
+int next_c(int l, int x, int last, int nl, int with) {
+    if (x > last) return last + 1;
+    int w = x >> 5; uint m = cand_word(l, w, nl, with) & (0xffffffffu << uint(x & 31));
+    while (m == 0u) { w++; if ((w << 5) > last) return last + 1; m = cand_word(l, w, nl, with); }
+    return min((w << 5) + findLSB(m), last + 1);
+}
+int prev_c(int l, int x, int first, int nl, int with) {
+    if (x < first) return first - 1;
+    int w = x >> 5; uint m = cand_word(l, w, nl, with) & (0xffffffffu >> uint(31 - (x & 31)));
+    while (m == 0u) { w--; if (w < 0 || (w << 5) + 31 < first) return first - 1; m = cand_word(l, w, nl, with); }
+    return max((w << 5) + findMSB(m), first - 1);
+}
+
+// 0xa060's height of one corner: lane 0 up-left, 1 down-left (corner at P0), 2 up-right, 3 down-right (corner at P1); L the length.
+// strong: the corner continues (E of the next pair) and its luma ratio is valid; otherwise the height is 0.5.
+uint lane_height(int a, int lane, int P0, int P1, int L, bool al, out bool strong) {
+    int b = a + 1, p_ = a - 1, n_ = a + 2, q0 = P0, q1 = P0 + 1, r0 = P1, r1 = P1 + 1;
+    int v76, v75, v77; uint cnt;
+    if (lane == 0)      { v76 = lum(a, q1, al) - lum(b, q1, al); v75 = lum(p_, q0, al) - lum(a, q0, al); v77 = lum(p_, q0, al) - lum(b, q1, al); cnt = fE(p_, q0, al); }
+    else if (lane == 1) { v76 = lum(b, q1, al) - lum(a, q1, al); v75 = lum(n_, q0, al) - lum(b, q0, al); v77 = lum(n_, q0, al) - lum(a, q1, al); cnt = fE(b, q0, al); }
+    else if (lane == 2) { v76 = lum(a, r1, al) - lum(p_, r1, al); v75 = lum(b, r0, al) - lum(a, r0, al); v77 = lum(b, r0, al) - lum(p_, r1, al); cnt = fE(p_, r1, al); }
+    else                { v76 = lum(b, r1, al) - lum(n_, r1, al); v75 = lum(a, r0, al) - lum(b, r0, al); v77 = lum(a, r0, al) - lum(n_, r1, al); cnt = fE(b, r1, al); }
+    strong = false;
+    if (cnt == 0u) return 0x8000u;
+    int d2 = v76 - v75;
+    int hv = height16((v77 * L + d2) * 256, ((v76 + v75) * L + d2) * 256);
+    if (hv < 0) return 0x8000u;
+    strong = true; return uint(hv);
+}
+
+// Stages 1 and 3: a run of two or more positions of pair a begins at st (0x9100). Finds its end and its descriptor (0xa060, or 0x8630
+// for runs longer than 2 without crossings at both ends) and stores it: runs[first] = offsets sUp | eUp << 16, sDn | eDn << 16
+// (0xffff: none), runs[first + 1] = heights up-left | up-right << 16, down-left | down-right << 16; runs[p].x = first for the run's
+// other positions. Single-pixel runs store nothing (the flags say what they are).
+void make_run(int a, int st) {
+    int N = NP();
+    int en = run_end(a, st);
+    int L = en - st + 1, b = a + 1;
+    int f[4] = int[4](-1, -1, -1, -1);                              // sUp eUp sDn eDn
+    uint h[4] = uint[4](0u, 0u, 0u, 0u);                            // up-left up-right down-left down-right
+    int P0 = st > 0 ? st - 1 : 0, P1 = P0 + L;
+    uint cUL = fC(a, P0, false), cDL = fC(b, P0, false), cUR = fC(a, P1, false), cDR = fC(b, P1, false);
+    bool ok;
+    if ((cUL | cDL) != 0u && (cUR | cDR) != 0u) {                   // 0xa060
+        h[0] = h[1] = h[2] = h[3] = 0x8000u;
+        if (cUL != 0u) { f[0] = st; h[0] = lane_height(a, 0, P0, P1, L, false, ok); }
+        if (cUR != 0u) { f[1] = P1; h[1] = lane_height(a, 2, P0, P1, L, false, ok); }
+        if (cDL != 0u) { f[2] = st; h[2] = lane_height(a, 1, P0, P1, L, false, ok); }
+        if (cDR != 0u) { f[3] = P1; h[3] = lane_height(a, 3, P0, P1, L, false, ok); }
+    } else if (L > 2) {                                             // 0x8630 (docs/POST_KZ3.md "0x8630")
+        for (int side = 0; side < 2; side++) {
+            int line = a + side, nl = side == 0 ? a - 1 : b;        // nl: the line whose E makes a candidate count (lane_height's cnt)
+            int cs = -1; uint chs = 0u; bool cok = false;           // start: the first candidate, or a later strong one while the kept one is weak or 0
+            // the positions x from st - 1 to en - 1 with C, in order (position -1 is read from position 3, as fC(line, -1, true))
+            int x = (st == 0 && fC(line, 3, false) != 0u) ? -1 : next_c(line, max(st - 1, 0), en - 1, nl, 0);
+            while (x < en) {
+                uint hh = lane_height(a, side, x, 0, en - x, true, ok);
+                if (cs < 0 || (ok && (!cok || chs == 0u))) { cs = x + 1; chs = hh; cok = ok; }
+                if (cok && chs != 0u) break;
+                x = next_c(line, x + 1, en - 1, nl, 1);
+            }
+            int ce = -1; uint che = 0u;                             // end: the last strong candidate, else the last one
+            x = prev_c(line, en, st + 1, nl, 0);                    // the positions from en down to st + 1 with C
+            while (x > st) {
+                uint hh = lane_height(a, 2 + side, 0, x, x - (st - 1), true, ok);
+                if (ce < 0 || ok) { ce = x; che = hh; }
+                if (ok) break;
+                x = prev_c(line, x - 1, st + 1, nl, 2);
+            }
+            if (cs >= 0) { f[2 * side] = cs; h[side == 0 ? 0 : 2] = chs; }
+            if (ce >= 0) { f[2 * side + 1] = ce; h[side == 0 ? 1 : 3] = che; }
+        }
+    }
+    uint base = run_index(a, 0);
+    runs[base + uint(st)] = uvec2(uint(f[0]) & 0xffffu | uint(f[1]) << 16, uint(f[2]) & 0xffffu | uint(f[3]) << 16);
+    runs[base + uint(st + 1)] = uvec2(h[0] | h[1] << 16, h[2] | h[3] << 16);
+    if (SPARSE != 0) { for (int w = (st >> 5) + 1; w <= en >> 5; w++) runs[mask_index(a, w) + 1u].y = uint(st); return; } // corner_of has done the rest
+    for (int p = st + 2; p <= en; p++) runs[base + uint(p)].x = uint(st);
+    if (st == 0 && en + 1 < N) corner[a] = uint(en + 1);           // 0xa060 for a run at 0: P1 = L, its items can reach en + 1
+}
+// Stages 1 and 3: thread (pair a, word w of 32 positions): the runs of two or more positions that begin in the word
+void make_runs(int a, int w) {
+    if (w == 0) corner[a] = 0xffffffffu;
+    uvec2 c = ep_word(a, w), p = ep_word(a, w - 1), n = ep_word(a, w + 1);
+    uint cw = c.x & (c.x << 1 | p.x >> 31) & ~(c.y ^ (c.y << 1 | p.y >> 31));              // cont of the word's positions
+    uint c1 = cw >> 1 | (n.x & (c.x >> 31) & ~(n.y ^ (c.y >> 31)) & 1u) << 31;            // cont of the position after each
+    for (uint m = c.x & ~cw & c1; m != 0u; m &= m - 1u) make_run(a, (w << 5) + findLSB(m));
+}
+
+// An op: what a pair does at one position. x = k0 | k1 << 16; y = t0 | t1 << 2 | class << 4, t: 0 none, 1 line a blended towards
+// b with k, 2 line b towards a, 3 both 1/8 towards the other (a single-pixel run); class 0 single, 1 Z items, 2 U items.
+uvec2 op_add(uvec2 o, uint line, uint k) {
+    if ((k & 0xffffu) == 0xffu) return o;                         // keep factor 255: blend() returns the pixel unchanged
+    uint t = line + 1u;
+    if ((o.y & 3u) == 0u) return uvec2((k & 0xffffu) | (o.x & 0xffff0000u), o.y | t);
+    return uvec2((o.x & 0xffffu) | (k << 16), o.y | (t << 2));
+}
+// item (0x8000 Z / 0x8288 U) over [st, en] with end heights hS, hE, at position p (if it covers p): line la blended towards the other
+// (Z: la on the first half, the other line on the second), keep factor k as the SPU computes it
+uvec2 item_add(uvec2 o, int st, int en, uint hS, uint hE, bool z, uint la, int p) {
+    if (st < 0 || en < 0 || st > en) return o;                    // 0x84c0 drops items that end before they start
+    int mid = (st + en) >> 1, L = en - st + 1;
+    int start = hS == 0u ? mid : st, last = hE == 0u ? mid : en;
+    if (p < start || p > last) return o;
+    uint k, line = la;
+    if (p > mid) {                                                // second half (only with hE != 0)
+        uint sE = slope16(hE, L);
+        if (z) { k = (0xffffu - ((uint(p - mid - 1) & 0xffffu) * (sE & 0xffffu) + sE)) >> 8; line = 1u - la; }
+        else k = (uint(s16(uint(p - mid - 1)) * s16(0u - sE)) + (0xffffu - sE)) >> 8;
+    } else {
+        uint sS = hS != 0u ? slope16(hS, L) : 0u, base = hS == 0u ? 0xffffu : ((sS >> 1) + hS);
+        int i = p - start, q = i >> 2, j = i & 3;
+        uint v = z ? (sS & 0xffffu) * uint(j) + base : uint(s16(sS) * j) + base;
+        // per group of 4: + 4 * slope (32 bits), and 0xffff once above 0xffff as a signed number; the slope is >= 0
+        if (q > 0) { int64_t w = int64_t(int(v)) + int64_t(sS) * 4l * int64_t(q); v = w > 0xffffl ? 0xffffu : uint(w); }
+        k = v >> 8;
+    }
+    return op_add(o, line, k);
+}
+// what the run starting at st (length >= 2) of pair a does at position p: 0x84c0's items from its descriptor
+uvec2 run_op(int a, int st, int p) {
+    uint base = run_index(a, 0);
+    uvec2 off = runs[base + uint(st)], hh = runs[base + uint(st + 1)];
+    int sUp = int(off.x & 0xffffu), eUp = int(off.x >> 16), sDn = int(off.y & 0xffffu), eDn = int(off.y >> 16);
+    if (sUp == 0xffff) sUp = -1; if (eUp == 0xffff) eUp = -1; if (sDn == 0xffff) sDn = -1; if (eDn == 0xffff) eDn = -1;
+    uint hUL = hh.x & 0xffffu, hUR = hh.x >> 16, hDL = hh.y & 0xffffu, hDR = hh.y >> 16;
+    bool z2 = sDn >= 0 && eUp >= 0 && sDn <= eUp, z1 = sUp >= 0 && eDn >= 0 && sUp <= eDn;
+    uvec2 o;
+    if (z2 || z1) {                                               // Z items: down-left to up-right, then up-left to down-right
+        o = uvec2(0u, 1u << 4);
+        o = item_add(o, sDn, eUp, hDL, hUR, true, 1u, p);
+        o = item_add(o, sUp, eDn, hUL, hDR, true, 0u, p);
+    } else {                                                      // else U items: up, down
+        o = uvec2(0u, 2u << 4);
+        o = item_add(o, sUp, eUp, hUL, hUR, false, 0u, p);
+        o = item_add(o, sDn, eDn, hDL, hDR, false, 1u, p);
+    }
+    return o;
+}
+uint corner_at(int a) { return (SPARSE != 0 && g_pass2 ? 2u * max(pc.W, pc.H) + 19u : 0u) + uint(a); } // SPARSE keeps the two passes apart, so that both can be made at the same time
+uint second_at() { return 3u * max(pc.W, pc.H) + 19u; }            // corner[second_at() + y]: the scene's second column, which pass 1 needs at its end; by then the picture may have been drawn into
+uint lists_at() { return 2u * max(pc.W, pc.H) + 3u; }              // corner[lists_at() + 4 * n]: how many entries list n has, and the size of its dispatch
+// own_op from the masks alone; a run that comes from the word before is found by the word's note (make_run)
+uvec2 own_op_bits(int a, int k) {
+    int w = k >> 5; uint b = uint(k & 31); if ((ep_word(a, w).x >> b & 1u) == 0u) return uvec2(0u);
+    uint cw = cont_word(a, w); int st;
+    if ((cw >> b & 1u) == 0u) {
+        if ((b < 31u ? cw >> (b + 1u) & 1u : cont_word(a, w + 1) & 1u) == 0u) return uvec2(0u, 3u);
+        st = k;
+    } else { uint m = ~cw & (0xffffffffu >> (31u - b)); st = m != 0u ? (w << 5) + findMSB(m) : int(runs[mask_index(a, w) + 1u].y); }
+    return run_op(a, st, k);
+}
+// pair a at position k: its own run's op, and the op of a run at position 0 that ends at k - 1 (0xa060 can reach one past it)
+uvec2 own_op(int a, int k) {
+    if (SPARSE != 0) return own_op_bits(a, k);
+    if (fE(a, k, false) == 0u) return uvec2(0u);
+    int st;
+    if (!cont(a, k)) {
+        if (!cont(a, k + 1)) return uvec2(0u, 3u);               // 0x9930: a single-pixel run, both 1/8 towards the other
+        st = k;
+    } else st = cont(a, k - 1) ? int(runs[run_index(a, k)].x) : k - 1;
+    return run_op(a, st, k);
+}
+void op_apply(uvec2 o, inout uvec3 ca, inout uvec3 cb) {
+    for (uint s = 0u; s < 2u; s++) {
+        uint t = (o.y >> (2u * s)) & 3u, k = (o.x >> (16u * s)) & 0xffffu;
+        if (t == 1u) ca = blend(ca, cb, k);
+        else if (t == 2u) cb = blend(cb, ca, k);
+        else if (t == 3u) { uvec3 A = ca, B = cb; ca = (A * 224u + B * 32u) >> 8; cb = (B * 224u + A * 32u) >> 8; }
+    }
+}
+bool op_changes_b(uvec2 o) { uint t0 = o.y & 3u, t1 = (o.y >> 2) & 3u; return t0 >= 2u || t1 >= 2u; }
+// Order as on the SPU: single-pixel runs, then all Z items in run order, then all U items: the corner op (an earlier run) first
+// unless it is of a later class than this position's own op.
+struct PairOp { uvec2 o, oc; bool c; };
+PairOp pair_op(int a, int k) {
+    PairOp r; r.o = own_op(a, k); r.c = corner[corner_at(a)] == uint(k);
+    r.oc = r.c ? run_op(a, 0, k) : uvec2(0u);
+    return r;
+}
+void pair_apply(PairOp r, inout uvec3 ca, inout uvec3 cb) {
+    if (!r.c) { op_apply(r.o, ca, cb); return; }
+    if (((r.oc.y >> 4) & 3u) <= ((r.o.y >> 4) & 3u) || (r.o.y & 15u) == 0u) { op_apply(r.oc, ca, cb); op_apply(r.o, ca, cb); }
+    else { op_apply(r.o, ca, cb); op_apply(r.oc, ca, cb); }
+}
+bool pair_changes_b(int a, int k) {
+    if ((SPARSE != 0 ? ep_word(a, k >> 5).x >> uint(k & 31) & 1u : fE(a, k, false)) == 0u && corner[corner_at(a)] != uint(k)) return false;
+    PairOp r = pair_op(a, k); return op_changes_b(r.o) || (r.c && op_changes_b(r.oc));
+}
+// the colour of line l at position k before the pass (pass 1: the scene, with the wrapped line; pass 2: pass 1's result, zeros after)
+uvec3 orig(int l, int k) {
+    if (l >= NL()) { if (g_pass2) return uvec3(0u); l = 1; }      // pass 1: the wrapped line is column 1 (only reached with wrap)
+    return rgb_of(px(l, k));
+}
+// Stages 2 and 4: thread (position k, pairs l0 .. l0 + CHUNK - 1). Pair (l - 1, l) changes line l only through its op at k, so line l's
+// colour as pair (l, l + 1) sees it is the colour before the pass unless pair l - 1 changes line b at k: go back over such pairs, then
+// apply the pairs in order. Only this order matters (positions are independent: every op follows from the flags).
+void apply(int k, int l0, bool inside) {
+    int l1 = min(l0 + CHUNK, NL());
+    if (inside) {
+        int j = l0;
+        while (j > 0 && pair_changes_b(j - 1, k)) j--;
+        uint here = px(j, k); uvec3 cur = rgb_of(here);            // each pixel is read once: flags and colour before the pass
+        for (int l = j; l < l1; l++) {
+            uint next = l + 1 < NL() ? px(l + 1, k) : 0u; uvec3 nb = l + 1 < NL() ? rgb_of(next) : orig(l + 1, k);
+            if (((here >> 24) >> bE() & 1u) != 0u || corner[l] == uint(k)) pair_apply(pair_op(l, k), cur, nb);
+            if (l >= l0) {
+                uint v = with_rgb(here, cur);
+                if (g_pass2) res[uint(l) * pc.W + uint(k)] = v; else tile[(l - l0) * 65 + int(gl_LocalInvocationID.x)] = v;
+            }
+            cur = nb; here = next;
+        }
+    }
+    if (g_pass2) return;
+    barrier();                                                    // pass 1: write the tile (CHUNK columns x 64 rows) row-major
+    int y0 = int(gl_WorkGroupID.x) * 64, t = int(gl_LocalInvocationID.x);
+    for (int i = 0; i < CHUNK; i++) {
+        int idx = i * 64 + t, ly = idx / CHUNK, lx = idx % CHUNK, y = y0 + ly, x = l0 + lx;
+        if (y < int(pc.H) && x < l1) work[uint(y) * pc.W + uint(x)] = tile[lx * 65 + ly];
+    }
+}
+
+uint scene_at(int x, int y) {                                       // colour only: alpha is not used
+    if (SCENE_IMAGE != 0) { uvec3 u = uvec3(texelFetch(scene_image, ivec2(x, y), 0).rgb * 255.0 + 0.5); return u.r << 16 | u.g << 8 | u.b; }
+    return scene[uint(y) * pc.W + uint(x)];
+}
+// ---------------------------------------------------------------- SPARSE: lists
+// Some 5 % of a picture's pixels lie at an edge. A chain is a row of pairs one after the other (l, l + 1, ..) that all act at one position k; the pair before it does not, nor does the one after it, so no two
+// chains touch the same pixel, and each can be worked off in place, in the order apply() keeps. The runs and the chains are listed first, a word of the masks at a time, and then get a thread each.
+uint acts_word(int l, int w) { if (l < 0 || l >= NL()) return 0u; uint m = ep_word(l, w).x, c = corner[corner_at(l)]; if (c != 0xffffffffu && int(c >> 5) == w) m |= 1u << (c & 31u); return m; }
+bool acts(int l, int k) { return (ep_word(l, k >> 5).x >> uint(k & 31) & 1u) != 0u || corner[corner_at(l)] == uint(k); }
+uint starts_word(int a, int w) {                                    // the runs of two or more positions that begin in the word (make_runs)
+    uvec2 c = ep_word(a, w); if (c.x == 0u) return 0u; uvec2 p = ep_word(a, w - 1), n = ep_word(a, w + 1);
+    uint cw = c.x & (c.x << 1 | p.x >> 31) & ~(c.y ^ (c.y << 1 | p.y >> 31)); return c.x & ~cw & (cw >> 1 | (n.x & (c.x >> 31) & ~(n.y ^ (c.y >> 31)) & 1u) << 31);
+}
+shared uint listed, list_base;
+void list(int which, uint m, int l, int w) {                        // which: 0 runs, 1 chains, of this pass; the group's entries go in together
+    uint head = lists_at() + 4u * ((g_pass2 ? 2u : 0u) + uint(which)), from = which == 0 ? 0u : (pc.W * pc.H + 1u) >> 1;
+    if (gl_LocalInvocationID.x == 0u) listed = 0u; barrier(); uint n = uint(bitCount(m)), at = n != 0u ? atomicAdd(listed, n) : 0u; barrier();
+    if (gl_LocalInvocationID.x == 0u && listed != 0u) { list_base = atomicAdd(corner[head], listed); atomicMax(corner[head + 1u], (list_base + listed + 4095u) >> 12); } barrier();
+    for (at += from + list_base; m != 0u; m &= m - 1u) res[at++] = uint(l) << 16 | uint((w << 5) + findLSB(m));
+}
+uint thread_of_list() { return gl_WorkGroupID.x * 4096u + gl_WorkGroupID.y * 64u + gl_LocalInvocationID.x; } // the lists' dispatches are x groups wide and 64 high
+void corner_of(int a) {                                             // make_run's last line, for the run at position 0
+    uint c = 0xffffffffu; if ((starts_word(a, 0) & 1u) != 0u) { int en = run_end(a, 0); if (en + 1 < NP()) c = uint(en + 1); } corner[corner_at(a)] = c;
+}
+void chain(int l, int k) {
+    uint i = g_pass2 ? uint(l) * pc.W + uint(k) : uint(k) * pc.W + uint(l), step_ = g_pass2 ? pc.W : 1u, here = work[i]; uvec3 cur = rgb_of(here);
+    for (;;) {
+        bool last = l + 1 >= NL(); uint next = last ? 0u : work[i + step_]; uvec3 nb = !last ? rgb_of(next) : g_pass2 ? uvec3(0u) : rgb_of(corner[second_at() + uint(k)]); // pass 1's line after the last is column 1 before the pass
+        pair_apply(pair_op(l, k), cur, nb); work[i] = with_rgb(here, cur); if (last) return;
+        l++; i += step_; if (!acts(l, k)) { work[i] = with_rgb(next, nb); return; } here = next; cur = nb;
+    }
+}
+void sparse() {
+    uint t = gl_GlobalInvocationID.x; uint s = pc.stage;
+    if (s == 5u) { g_pass2 = t >= pc.W; int a = int(g_pass2 ? t - pc.W : t); if (a < NL()) corner_of(a); return; }
+    g_pass2 = s == 3u || s == 4u || s == 7u || s == 9u;
+    if (s >= 6u) { int l = g_pass2 ? int(t) / NW() : int(t) % NL(), w = g_pass2 ? int(t) % NW() : int(t) / NL(); uint m = 0u; if (l < NL() && w < NW()) // in the order the picture lies in memory: a group's entries are near each other
+            m = s <= 7u ? starts_word(l, w) : acts_word(l, w) & ~acts_word(l - 1, w); list(s <= 7u ? 0 : 1, m, l, w); return; }
+    bool runs_ = (s & 1u) != 0u; t = thread_of_list(); if (t >= corner[lists_at() + (g_pass2 ? 8u : 0u) + (runs_ ? 0u : 4u)]) return;
+    uint v = res[(runs_ ? 0u : (pc.W * pc.H + 1u) >> 1) + t]; if (runs_) make_run(int(v >> 16), int(v & 0xffffu)); else chain(int(v >> 16), int(v & 0xffffu));
+}
+void main() {
+    int W = int(pc.W), H = int(pc.H);
+    if (SPARSE != 0 && pc.stage != 0u) { sparse(); return; }
+    if (pc.stage == 0u) {                                           // flags (wws30 0x78a0 in pass 1): a 32 x 32 tile per group
+        int x0 = int(gl_WorkGroupID.x) * 32, y0 = int(gl_WorkGroupID.y) * 32, t = int(gl_LocalInvocationID.x);
+        for (int i = 0; i < 16; i++) {
+            int lx = t & 31, ly = (t >> 5) + 2 * i, x = x0 + lx, y = y0 + ly;
+            if (x >= W || y >= H) continue;
+            uint id = uint(y) * pc.W + uint(x);
+            uint c = scene_at(x, y); ivec3 I = ivec3(rgb_of(c)); int s = I.r + I.g + I.b;
+            uint a = y < H - 4 ? uint((s * 0x555) >> 16) : (pc.threshold & 15u);
+            if (y + 1 < H) {
+                ivec3 D = ivec3(rgb_of(scene_at(x, y + 1))); int sd = D.r + D.g + D.b;
+                if (s > sd) a |= 0x10u;
+                ivec3 d = abs(I - D); if (max(d.r, max(d.g, d.b)) >= int(pc.threshold)) a |= 0x40u;
+            }
+            if (x + 1 < W || pc.wrap != 0u) {
+                uint r = scene_at(x + 1 < W ? x + 1 : 1, y);
+                ivec3 R = ivec3(rgb_of(r)); int sr = R.r + R.g + R.b;
+                if (s > sr) a |= 0x20u;
+                ivec3 d = abs(I - R); if (max(d.r, max(d.g, d.b)) >= int(pc.threshold)) a |= 0x80u;
+            }
+            uint v = (c & 0x00ffffffu) | (a << 24);
+            work[id] = v; tile[lx * 33 + ly] = v; if (SPARSE != 0 && x == 1) corner[second_at() + uint(y)] = v;
+        }
+        barrier();
+        if (SPARSE == 0) for (int i = 0; i < 16; i++) {             // the transposed copy, for pass 1
+            int ly = t & 31, lx = (t >> 5) + 2 * i, x = x0 + lx, y = y0 + ly;
+            if (x < W && y < H) res[uint(x) * pc.H + uint(y)] = tile[lx * 33 + ly];
+        }
+        // the reciprocals of the lengths: one each for as many threads as it takes (there are more than 2 * max(W, H) threads)
+        uint tn = (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * 64u + uint(t);
+        if (tn <= max(pc.W, pc.H) + 1u) corner[recip_at() + tn] = recip_est(int(tn));
+        if (SPARSE != 0 && gl_GlobalInvocationID.xy == uvec2(0u)) for (uint i = 0u; i < 4u; i++) { corner[lists_at() + 4u * i] = 0u; corner[lists_at() + 4u * i + 1u] = 0u; corner[lists_at() + 4u * i + 2u] = 64u; corner[lists_at() + 4u * i + 3u] = 1u; }
+        // the flags as bits: threads 0..31 a column of the tile each (pass 1: E bit 7, P bit 5, C bit 6), threads 32..63 a row (pass 2: 6, 4, 7)
+        bool row = t >= 32; int j = t & 31; uint e = 0u, pp = 0u, cc = 0u;
+        if (row ? y0 + j >= H : x0 + j >= W) return;
+        for (int i = 0; i < 32; i++) {
+            if (row ? x0 + i >= W : y0 + i >= H) break;
+            uint f = tile[row ? i * 33 + j : j * 33 + i] >> 24;
+            e |= (f >> (row ? 6u : 7u) & 1u) << uint(i); pp |= (f >> (row ? 4u : 5u) & 1u) << uint(i); cc |= (f >> (row ? 7u : 6u) & 1u) << uint(i);
+        }
+        uint at = mask_base(row) + 2u * (row ? uint(y0 + j) * ((pc.W + 31u) >> 5) + uint(x0 >> 5) : uint(x0 + j) * ((pc.H + 31u) >> 5) + uint(y0 >> 5));
+        runs[at] = uvec2(e, pp); runs[at + 1u] = uvec2(cc, 0u);
+        return;
+    }
+    if (pc.stage == 1u || pc.stage == 3u) {                         // runs: thread = (pair, word of 32 positions), one after the other
+        g_pass2 = pc.stage == 3u;
+        int t = int(gl_GlobalInvocationID.x), a = t / NW();
+        if (a < NL()) make_runs(a, t % NW());
+        return;
+    }
+    if (pc.stage == 2u || pc.stage == 4u) {                         // apply: thread = (position gid.x, pairs from CHUNK * group y)
+        g_pass2 = pc.stage == 4u;
+        int k = int(gl_GlobalInvocationID.x), l0 = int(gl_WorkGroupID.y) * CHUNK;
+        apply(k, l0, k < NP() && l0 < NL());
+    }
+}

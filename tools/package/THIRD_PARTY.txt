@@ -1,0 +1,11 @@
+K3XPC includes these programs of others, unchanged, to build the game on this PC from your own copy:
+
+LLVM 19.1.5 (clang-cl, lld-link and clang's headers), toolchain/llvm
+  https://github.com/llvm/llvm-project/releases/tag/llvmorg-19.1.5
+  Apache License 2.0 with LLVM Exceptions: toolchain/llvm/LICENSE.TXT
+
+Python 3.12.10, embeddable package for x64, toolchain/python
+  https://www.python.org/downloads/release/python-31210/
+  Python Software Foundation License: toolchain/python/LICENSE.txt
+
+K3XPC contains nothing of the game: no data, no code. You need your own copy.

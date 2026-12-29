@@ -1,0 +1,219 @@
+#version 450
+// Killzone 3's post effects, which the console computes on its SPUs (Gfx.Post.*, wws24..wws43): one dispatch per node of the engine's graph
+// (gpu/post_kz3_plan.h makes the steps, docs/POST_KZ3.md says how each formula was found and how exact it is).
+// `m` is a copy of the main memory the effects work in, as words: A8R8G8B8 pixels are 0xAARRGGBB, 64-bit pixels are (A << 16 | R, G << 16 | B).
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(constant_id = 0) const int OP = 0;
+// The shape of the picture as a part of 16:9 (ASPECT RATIO). The pictures here keep the console's numbers of pixels, so with another shape a pixel is wider (above 1) or higher (below 1) than
+// it was, and what reaches as far in every direction reaches over fewer of them. 1: nothing of it is compiled.
+layout(constant_id = 1) const float SHAPE = 1.0;
+#define ROUND vec2(min(1.0, 1.0 / SHAPE), min(1.0, SHAPE))
+layout(set = 0, binding = 7) buffer M { uint m[]; };
+layout(push_constant) uniform P {
+  int src, ss, sw, sh;     // input: address and row length in words, size in pixels
+  int dst, ds, w, h;       // output
+  int src2, ss2, sw2, sh2; // second input
+  int kind, param, wide;   // variant of the program; its parameters; 1: 64-bit pixels
+  int pic;                 // a picture among the parameters
+  int tw, th;              // the tiles the console's jobs worked in: some programs count from a tile's corner
+};
+const int ZERO = 0, FUZZY = 1, HBLUR = 2, VBLUR = 3, MODULATE = 4, UPSAMPLE = 5, MOTION = 6, DOF = 7, DOWNSAMPLE = 8, CAPTURE = 9, INTEGRATE = 10, VIGNETTE = 11, ILR = 12, GRAIN = 13, ILRSHARP = 14, ADD = 15, CLAMP = 16, BLEND = 17;
+uvec4 bytes(uint v) { return uvec4(v >> 24, v >> 16 & 255u, v >> 8 & 255u, v & 255u); } // a, r, g, b
+uint word(uvec4 c) { return c.x << 24 | c.y << 16 | c.z << 8 | c.w; }
+uvec4 at4(int x, int y) { return bytes(m[src + y * ss + x]); }
+uvec4 at8(int x, int y) { int p = src + y * ss + x * 2; uint a = m[p], b = m[p + 1]; return uvec4(a >> 16, a & 65535u, b >> 16, b & 65535u); }
+uvec4 at(int x, int y) { x = clamp(x, 0, sw - 1); y = clamp(y, 0, sh - 1); return wide != 0 ? at8(x, y) : at4(x, y); }
+float f(int k) { return uintBitsToFloat(m[param + k]); }
+// SPUs round towards zero in every step. What comes out as a whole number here was a hair below it there.
+const float LESS = 1.0 - 3.0 / 16777216.0;
+float down(float v, float e) { return e * v < 0.0 ? uintBitsToFloat(floatBitsToUint(v) - 1u) : v; } // e: what rounding to nearest left over
+float mul(float a, float b) { precise float p = a * b, e = fma(a, b, -p); return down(p, e); }
+float add(float a, float b) { precise float s = a + b, t = s - a, e = (a - (s - t)) + (b - t); return down(s, e); }
+void m_store(int o, uvec4 r) { if (wide != 0) { m[o] = r.x << 16 | r.y; m[o + 1] = r.z << 16 | r.w; } else m[o] = word(r); }
+uint cut(float v) { return uint(max(v * LESS, 0.0)); }
+uvec4 cut(vec4 v) { return uvec4(max(v * LESS, 0.0)); }
+
+// ---- SPU single precision as the port computes it, on the bits of the numbers: every step is cut off towards zero (also the fused ones), what is smaller
+// than the smallest normal number is zero. Integer arithmetic, so that no driver's rounding or contraction matters.
+const uint SIGN = 0x80000000u, ONE = 0x3F800000u;
+uint fb(float v) { return floatBitsToUint(v); }
+uint x_pack(uint s, int e, uint mant) { return e <= 0 ? s : e >= 255 ? s | 0x7F800000u : s | uint(e) << 23 | mant & 0x7FFFFFu; }
+uint xmul(uint a, uint b) {
+  uint ea = a >> 23 & 255u, eb = b >> 23 & 255u, s = (a ^ b) & SIGN; if (ea == 0u || eb == 0u) return s;
+  uint hi, lo; umulExtended(a & 0x7FFFFFu | 0x800000u, b & 0x7FFFFFu | 0x800000u, hi, lo); int e = int(ea + eb) - 127;
+  return (hi & 0x8000u) != 0u ? x_pack(s, e + 1, hi << 8 | lo >> 24) : x_pack(s, e, hi << 9 | lo >> 23);
+}
+// a + b for two numbers given as 64 bits (high, low) with the top bit at 62 and the exponent of that bit
+uint x_sum(uint sa, int ea, uvec2 A, uint sb, int eb, uvec2 B) {
+  if (ea < eb || (ea == eb && (A.x < B.x || (A.x == B.x && A.y < B.y)))) { uint s = sa; sa = sb; sb = s; int e = ea; ea = eb; eb = e; uvec2 T = A; A = B; B = T; }
+  int d = ea - eb; uint st = 0u; // st: B lost bits below
+  if (d >= 64) { B = uvec2(0u); st = 1u; }
+  else if (d >= 32) { st = uint(B.y != 0u || (d > 32 && (B.x << (64 - d)) != 0u)); B = uvec2(0u, B.x >> (d - 32)); }
+  else if (d > 0) { st = uint((B.y << (32 - d)) != 0u); B = uvec2(B.x >> d, B.y >> d | B.x << (32 - d)); }
+  uvec2 R;
+  if (sa == sb) { R.y = A.y + B.y; R.x = A.x + B.x + uint(R.y < A.y); }
+  else { uint bl = B.y + st, c = uint(bl < st); R.y = A.y - bl; R.x = A.x - B.x - c - uint(A.y < bl); }
+  if (R.x == 0u && R.y == 0u) return 0u;
+  int p = R.x != 0u ? 32 + findMSB(R.x) : findMSB(R.y), sh = p - 23; uint mant = sh >= 32 ? R.x >> (sh - 32) : sh > 0 ? R.x << (32 - sh) | R.y >> sh : R.y << -sh;
+  return x_pack(sa, ea + p - 62, mant);
+}
+uint xadd(uint a, uint b) { // seven bits below the smaller number's last and one for "something is left" are enough for a sum of two
+  if ((a & 0x7FFFFFFFu) < (b & 0x7FFFFFFFu)) { uint t = a; a = b; b = t; }
+  uint ea = a >> 23 & 255u, eb = b >> 23 & 255u; if (eb == 0u) return ea == 0u ? a & b & SIGN : a;
+  uint A = (a & 0x7FFFFFu | 0x800000u) << 7, B = (b & 0x7FFFFFu | 0x800000u) << 7, d = ea - eb, C = d < 31u ? B >> d : 0u, R = ((a ^ b) & SIGN) == 0u ? A + C : A - C - uint(d >= 31u || (C << d) != B);
+  if (R == 0u) return 0u; int p = findMSB(R); return x_pack(a & SIGN, int(ea) + p - 30, p >= 23 ? R >> (p - 23) : R << (23 - p));
+}
+uint xsub(uint a, uint b) { return xadd(a, b ^ SIGN); }
+// The same for numbers that are zero or positive and far from the ends of the range, where there is less to look at (the sums of many samples)
+uint xmulp(uint a, uint b) { if (a == 0u || b == 0u) return 0u; uint hi, lo; umulExtended(a & 0x7FFFFFu | 0x800000u, b & 0x7FFFFFu | 0x800000u, hi, lo); uint t = hi >> 15; return ((a >> 23) + (b >> 23) - 127u + t << 23) | (hi << (9u - t) | lo >> (23u + t)) & 0x7FFFFFu; }
+uint xaddp(uint a, uint b) { if (a < b) { uint t = a; a = b; b = t; } if (b == 0u) return a; uint d = (a >> 23) - (b >> 23), R = (a & 0x7FFFFFu | 0x800000u) + (d < 24u ? (b & 0x7FFFFFu | 0x800000u) >> d : 0u), t = R >> 24; return ((a >> 23) + t << 23) | (R >> t) & 0x7FFFFFu; }
+uint xfma(uint a, uint b, uint c) { // a * b + c, cut off once
+  uint ea = a >> 23 & 255u, eb = b >> 23 & 255u, ec = c >> 23 & 255u, s = (a ^ b) & SIGN; if (ea == 0u || eb == 0u) return ec == 0u ? s & c : c; if (ec == 0u) return xmul(a, b);
+  uint hi, lo; umulExtended(a & 0x7FFFFFu | 0x800000u, b & 0x7FFFFFu | 0x800000u, hi, lo); int e = int(ea + eb) - 127; uvec2 P;
+  if ((hi & 0x8000u) != 0u) { e++; P = uvec2(hi << 15 | lo >> 17, lo << 15); } else P = uvec2(hi << 16 | lo >> 16, lo << 16);
+  return x_sum(s, e, P, c & SIGN, int(ec), uvec2((c & 0x7FFFFFu | 0x800000u) << 7, 0u));
+}
+uint xfms(uint a, uint b, uint c) { return xfma(a, b, c ^ SIGN); }  // a * b - c
+uint xfnms(uint a, uint b, uint c) { return xfma(a ^ SIGN, b, c); } // c - a * b
+uint xrecip(uint a) { // the pair frest, fi: 1 / a
+  uint e = a >> 23 & 255u, s = a & SIGN; if (e == 0u) return s | 0x7FFFFC00u; if ((a & 0x7FFFFFFFu) > 0x7E7FFFFFu) return 0u;
+  uint d = a & 0x7FFFFFu | 0x800000u; if (d == 0x800000u) return s | (254u - e) << 23;
+  uint q = 0x80000000u / d, r = 0x80000000u % d; q = q << 8 | (r << 8) / d; r = (r << 8) % d; q = q << 8 | (r << 8) / d; return s | (253u - e) << 23 | q & 0x7FFFFFu;
+}
+uint xsqrt(uint a) {
+  uint e = a >> 23 & 255u; if (e == 0u) return 0u; uint v = a & 0x7FFFFFu | 0x800000u, nh, nl, h, l; int k = int(e) - 150;
+  if ((k & 1) == 0) { nh = v >> 8; nl = v << 24; } else { nh = v >> 9; nl = v << 23; k++; }
+  uint s = clamp(uint(sqrt(float(nh) * 4294967296.0 + float(nl))), 0x800000u, 0xFFFFFFu); // nearly; the largest s with s * s <= n:
+  for (int i = 0; i < 8; i++) { umulExtended(s, s, h, l); if (h > nh || (h == nh && l > nl)) s--; else break; }
+  for (int i = 0; i < 8; i++) { uint t = s + 1u; umulExtended(t, t, h, l); if (h < nh || (h == nh && l <= nl)) s = t; else break; }
+  return uint((k >> 1) + 138) << 23 | s & 0x7FFFFFu;
+}
+uint xrsqrt(uint a) { a &= 0x7FFFFFFFu; return a < 0x800000u ? 0x7FFFFC00u : xrecip(xsqrt(a)); } // the pair frsqest, fi: 1 / sqrt(|a|), two steps
+int xord(uint a) { uint v = a & 0x7FFFFFFFu; return v < 0x800000u ? 0 : (a & SIGN) != 0u ? -int(v) : int(v); }
+bool xgt(uint a, uint b) { return xord(a) > xord(b); }
+uint xclamp01(uint a) { if (xgt(a, ONE)) a = ONE; return xgt(0u, a) ? 0u : a; }
+uint xtou(uint a, int scale) { // cfltu: a * 2^scale as a whole number
+  int e = int(a >> 23 & 255u); if (e == 0 || (a & SIGN) != 0u) return 0u; e += scale - 150; uint v = a & 0x7FFFFFu | 0x800000u; return e >= 9 ? 0xFFFFFFFFu : e >= 0 ? v << e : e > -24 ? v >> -e : 0u;
+}
+// The walk of a coordinate through a tile, row after row: from x, `rows` times (n times + d, then - back), then n2 times + d; every sum cut off. The console's programs
+// do not start a row afresh, so a pixel's coordinate depends on all rows above it. On whole numbers of the finest last bit (sign and size apart), where 32 bits hold them.
+// A row is not walked again while it only moves beside the one before: if a row ends e - s from where it started, the next rows do the same as long as every sum
+// stays between the same two powers of two (or small enough to be exact) and e - s is whole in the coarsest cut. `up`, `down`: how far all sums may move.
+uint xwalk(uint x, uint d, int n, uint back, int rows, int n2) {
+  uint ex = x >> 23 & 255u, ed = d >> 23 & 255u, eb = back >> 23 & 255u, u = min(ex == 0u ? 255u : ex, min(ed, eb));
+  float fx = uintBitsToFloat(x), fe = fx + float(n) * uintBitsToFloat(d), fk = uintBitsToFloat(back), far = rows == 0 ? max(abs(fx), abs(fx + float(n2) * uintBitsToFloat(d))) * 1.001 : (max(max(abs(fx), abs(fe)), abs(fe - fk)) + float(rows) * abs(fe - fk - fx)) * 1.5; // how far it gets, roughly
+  if (u >= 32u && max(ex, max(ed, eb)) <= u + 8u && ((d | back) & SIGN) == 0u && far < ldexp(1.0, int(u) - 118)) {
+    uint v = ex == 0u ? 0u : (x & 0x7FFFFFu | 0x800000u) << (ex - u), D = (d & 0x7FFFFFu | 0x800000u) << (ed - u), B = (back & 0x7FFFFFu | 0x800000u) << (eb - u); bool neg = (x & SIGN) != 0u;
+    for (int r = 0; r < rows;) {
+      uint sv = v, up = 0xFFFFFFFFu, down = 0xFFFFFFFFu; bool sneg = neg; int cut = 0;
+      for (int i = 0; i <= n; i++) {
+        if (i < n) { bool big = v > D; v = neg ? (big ? v - D : D - v) : v + D; neg = neg && big; } else { bool big = v >= B; v = neg ? v + B : big ? v - B : B - v; neg = neg || !big; }
+        int p = max(findMSB(v), 0), sh = max(p - 23, 0); uint grow = (sh == 0 ? 0xFFFFFFu : (2u << p) - 1u) - v, shrink = sh == 0 ? v + 0xFFFFFFu : v - (1u << p);
+        up = min(up, neg ? shrink : grow); down = min(down, neg ? grow : shrink); cut = max(cut, sh); v = v >> sh << sh;
+      }
+      r++;
+      if (r < rows && neg == sneg && v != 0u && sv != 0u) {
+        bool away = v > sv; uint dm = away ? v - sv : sv - v; if (dm == 0u) break;
+        if ((dm & ((1u << cut) - 1u)) == 0u) { uint i = min((neg == away ? down : up) / dm, uint(rows - r)); if (!away) i = min(i, v / dm); v = away ? v + i * dm : v - i * dm; r += int(i); }
+      }
+    }
+    for (int i = 0; i < n2; i++) { bool big = v > D; v = neg ? (big ? v - D : D - v) : v + D; neg = neg && big; int sh = max(findMSB(v) - 23, 0); v = v >> sh << sh; }
+    if (v == 0u) return 0u; int p = findMSB(v); return x_pack(neg ? SIGN : 0u, int(u) + p - 23, p >= 23 ? v >> (p - 23) : v << (23 - p));
+  }
+  for (int r = 0; r < rows; r++) { for (int i = 0; i < n; i++) x = xadd(x, d); x = xsub(x, back); } for (int i = 0; i < n2; i++) x = xadd(x, d); return x;
+}
+uint xsteps(uint x, uint d, int n) { return xwalk(x, d, 0, d, 0, n); } // x + d + d + .. (n times, d > 0), every sum cut off
+int xtoi(uint a) { // cflts: a as a whole number, cut off towards zero
+  int e = int(a >> 23 & 255u) - 150; if (e < -23) return 0; bool neg = (a & SIGN) != 0u; if (e >= 8) return neg ? -2147483647 - 1 : 2147483647; uint v = a & 0x7FFFFFu | 0x800000u; v = e >= 0 ? v << e : v >> -e; return neg ? -int(v) : int(v);
+}
+uint xinv(int n) { uint v = fb(float(n)), r = xrecip(v); return xfma(xfnms(r, v, ONE), r, r); } // 1 / n as the programs make it for tiles and sizes: frest, fi and one step that refines it
+uint xbyte(uint v) { return fb(float(v) * 0.00390625); } // cuflt of a byte, / 256
+// ---- depth of field (wws42): the disc's 36 pixels in the order the console sums them (columns from the left, six at a time backwards)
+const ivec2 DOF_TAP[36] = ivec2[36](ivec2(-2, 0), ivec2(-2, -1), ivec2(-2, -2), ivec2(-3, 1), ivec2(-3, 0), ivec2(-3, -1), ivec2(-1, 0), ivec2(-1, -1), ivec2(-1, -2), ivec2(-1, -3), ivec2(-2, 2), ivec2(-2, 1), ivec2(0, -1), ivec2(0, -2), ivec2(0, -3), ivec2(-1, 3), ivec2(-1, 2), ivec2(-1, 1), ivec2(1, -1), ivec2(1, -2), ivec2(1, -3), ivec2(0, 3), ivec2(0, 2), ivec2(0, 1), ivec2(2, -1), ivec2(2, -2), ivec2(1, 3), ivec2(1, 2), ivec2(1, 1), ivec2(1, 0), ivec2(3, 1), ivec2(3, 0), ivec2(3, -1), ivec2(2, 2), ivec2(2, 1), ivec2(2, 0));
+uvec4 dof_sample(ivec2 q) { // alpha says how much brighter than white a pixel is
+  uvec4 c = bytes(m[src + q.y * ss + q.x]), v = uvec4(255u + (c.x * 255u >> 4), c.yzw + (c.x * c.yzw >> 4)); uint g = xmulp(xbyte(m[src2 + q.y * ss2 + q.x] >> 24), 0x3F808081u);
+  for (int n = 0; n < 4; n++) v[n] = xmulp(xmulp(fb(float(v[n]) * 0.00390625), 0x3F808081u), g); return v;
+}
+
+void main() {
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy); if (p.x >= w || p.y >= h) return;
+  int o = dst + p.y * ds + p.x * (wide != 0 ? 2 : 1); uvec4 r = uvec4(0);
+  if (OP == ZERO) { m[o] = 0u; if (wide != 0) m[o + 1] = 0u; return; }
+  else if (OP == FUZZY) { // depth -> how far out of focus
+    float z = uintBitsToFloat(m[src + p.y * ss + p.x]), t = clamp(f(0) * z + f(1), 0.0, 1.0); r = uvec4(cut(t * (f(2) * 255.0 * 0.00390625) * 256.0) & 255u, 0, 0, 0);
+  } else if (OP == HBLUR || OP == VBLUR) { // 1 6 15 20 15 6 1; kind 2 gains 2, kind 1 counts the outer ones of alpha twice
+    ivec2 d = OP == HBLUR ? ivec2(1, 0) : ivec2(0, 1);
+    float part = OP == HBLUR ? ROUND.x : ROUND.y;
+    if (part < 1.0) { // the same curve over fewer pixels. Making a picture half as large and twice as large again blurs a little too (0.5 against the curve's 1.5, in squared pixels), which this makes up for; what kind 1 gains (78 / 64) stays
+      const float W[5] = { 20.0, 15.0, 6.0, 1.0, 0.0 }; const float R = sqrt(max(2.0 * part * part - 0.5, 0.02) / 1.5); const int E = int(ceil(4.0 * R)); vec4 sum = vec4(0); float all = 0.0, al = 0.0;
+      for (int k = -E; k <= E; k++) { float a = min(float(abs(k)) / R, 3.9999); int i = int(a); float g = float(abs(k)) < 4.0 * R ? mix(W[i], W[i + 1], a - float(i)) : 0.0, ga = kind == 1 ? g * clamp(a, 1.0, 2.0) : g; all += g; al += ga; sum += vec4(at(p.x + d.x * k, p.y + d.y * k)) * vec4(ga, vec3(g)); }
+      sum.x *= (kind == 1 ? 1.21875 : 1.0) * all / al; r = uvec4(sum * ((kind == 2 ? 2.0 : 1.0) / all) + 0.001); if (wide == 0) r = min(r, uvec4(255)); m_store(o, r); return; }
+    uvec4 s[7]; for (int k = 0; k < 7; k++) s[k] = at(p.x + d.x * (k - 3), p.y + d.y * (k - 3));
+    uvec4 outer = (s[1] + s[5]) * 6u + s[0] + s[6], inner = (s[2] + s[4]) * 15u + s[3] * 20u; if (kind == 1) outer.x *= 2u;
+    r = outer + inner >> (kind == 2 ? 5 : 6); if (wide == 0) r = min(r, uvec4(255));
+  } else if (OP == MODULATE) {
+    uvec4 k = uvec4(vec4(f(0), f(1), f(2), f(3)) * 256.0), c = wide != 0 ? at8(p.x, p.y) : at4(p.x, p.y); r = c * k >> 8; r = wide != 0 ? min(r, uvec4(65535)) : r & 255u;
+  } else if (OP == UPSAMPLE) { // twice as large: 9, 3, 3, 1 sixteenths of the nearest four, summed and divided once; kind 4: added, 2: laid over what is there by its alpha
+    ivec2 q = p >> 1, e = (p & 1) * 2 - 1; r = at(q.x, q.y) * 9u + (at(q.x + e.x, q.y) + at(q.x, q.y + e.y)) * 3u + at(q.x + e.x, q.y + e.y) >> 4;
+    if (kind != 0) { uvec4 c = wide != 0 ? uvec4(m[o] >> 16, m[o] & 65535u, m[o + 1] >> 16, m[o + 1] & 65535u) : bytes(m[o]); r = min(kind == 4 ? c + r : (c * (256u - r.x) >> 8) + r, uvec4(wide != 0 ? 65535 : 255)); }
+  } else if (OP == MOTION) { // 12 samples along the velocity, 6 each way, the outermost two half; a pixel counts 1 + alpha / 16 (alpha: how far above white)
+    // The console sums floats (weight 255 / 256 * (1 + a / 16), colours c / 256 * (1 + a / 16)), but no sum has more than 21 bits: whole numbers of 1 / 8192 do the same.
+    uvec4 v = bytes(m[src2 + p.y * ss2 + p.x]), sum = uvec4(0); ivec2 d = ivec2(v.yz) - 128; const int STEP[6] = { 280, 840, 1400, 1960, 2520, 3020 };
+    for (int k = 0; k < 12; k++) { ivec2 q = p + ((k < 6 ? d : -d) * STEP[k % 6] >> 16); uvec4 c = at(q.x, q.y); sum += uvec4(255u, c.yzw) * (16u + c.x) * (k % 6 == 5 ? 1u : 2u); }
+    uint rc = xrecip(fb(float(sum.x) * (1.0 / 8192.0))), g = xbyte(v.x); for (int n = 0; n < 4; n++) r[n] = xtou(xmul(xmul(fb(float(sum[n]) * (1.0 / 8192.0)), rc), g), 8) & 255u;
+  } else if (OP == DOF) { // the pixel and 36 around it in a disc whose size is how far out of focus the pixel is; each counts by its brightness and by how far out of focus it is
+    uvec4 was = bytes(m[o]); int fz = int(m[src2 + p.y * ss2 + p.x] >> 24); if (fz == 0) { m[o] = word(was); return; }
+    uvec4 sum = dof_sample(p); for (int k = 0; k < 36; k++) { uvec4 c = dof_sample(clamp(p + (SHAPE == 1.0 ? DOF_TAP[k] * 512 * fz >> 16 : ivec2(floor(vec2(DOF_TAP[k]) * ROUND * float(fz) / 128.0 + 0.5))), ivec2(0), ivec2(sw - 1, sh - 1))); for (int n = 0; n < 4; n++) sum[n] = xaddp(sum[n], c[n]); }
+    uint t = xmul(xmul(xbyte(uint(fz)), 0x3F808081u), 0x41800000u), rc = xrecip(sum.x); if (xgt(t, ONE)) t = ONE; uvec4 c; for (int n = 0; n < 4; n++) c[n] = min(xtou(xmul(xmul(xmul(sum[n], rc), t), 0x3F7F0000u), 8), 255u);
+    r = min((was * (256u - c.x) >> 8) + c, uvec4(255));
+  } else if (OP == DOWNSAMPLE) {
+    if (wide == 0) { uvec4 a = at4(p.x * 2, p.y * 2) + at4(p.x * 2, p.y * 2 + 1) + 1u >> 1, b = at4(p.x * 2 + 1, p.y * 2) + at4(p.x * 2 + 1, p.y * 2 + 1) + 1u >> 1; r = a + b + 1u >> 1; }
+    else r = (at8(p.x * 2, p.y * 2) + at8(p.x * 2, p.y * 2 + 1) >> 1) + (at8(p.x * 2 + 1, p.y * 2) + at8(p.x * 2 + 1, p.y * 2 + 1) >> 1) >> 1; // two rows first, cut off each time
+  } else if (OP == CAPTURE) { // what shines: brightness * scale + bias + 4 * alpha, times a curve over the depth (128 bytes, the two nearest mixed); in eighths of 255
+    const uint C255 = 0x3B808080u, F255 = 0x437F0000u; uvec4 c = at4(p.x, p.y), cf; for (int n = 0; n < 4; n++) cf[n] = xmul(fb(float(c[n])), C255);
+    uint d = xfma(m[src2 + p.y * ss2 + p.x], 0x42FE0000u, 0xBF000000u); if (xgt(d, 0x42FE0000u)) d = 0x42FE0000u; if (!xgt(d, 0u)) d = 0u; int i = int(xtou(d, 0)); uint e = xsub(d, fb(float(i))), t[2];
+    for (int n = 0; n < 2; n++) { uint v = fb(float(m[param + min(i + n, 127)] >> 24)), q = xmul(v, C255); t[n] = xfma(xfnms(q, F255, v), C255, q); }
+    uint l = xfma(xadd(xadd(xadd(xmul(cf.x, 0u), xmul(cf.y, 0x3E999999u)), xmul(cf.z, 0x3F170A3Du)), xmul(cf.w, 0x3DE147AEu)), m[param + 132], m[param + 133]); if (xgt(l, ONE)) l = ONE; if (!xgt(l, 0u)) l = 0u;
+    uint k = xfma(cf.x, 0x40800000u, l); if (xgt(k, ONE)) k = ONE; if (!xgt(k, 0u)) k = 0u; k = xmul(xfma(t[0], xsub(ONE, e), xmul(t[1], e)), k);
+    if (pic != 0) { // the engine's exposure meter: each job adds up its tile's brightness, what lies above 0.75 nine times over, and four times what shines, and puts the sum (times 255) into main memory. Here in fractions of 1 << kind
+      float b = uintBitsToFloat(xadd(xadd(xadd(xmul(cf.x, 0u), xmul(cf.y, 0x3E999999u)), xmul(cf.z, 0x3F170A3Du)), xmul(cf.w, 0x3DE147AEu)));
+      atomicAdd(m[pic + p.y / th * (w / tw) + p.x / tw], uint((b + 8.0 * max(b - 0.75, 0.0) + 4.0 * uintBitsToFloat(k)) * float(255 << kind) + 0.5)); }
+    cf.x = ONE;
+    for (int n = 0; n < 4; n++) r[n] = xtou(xmul(xmul(cf[n], k), F255), 3) & 65535u;
+  } else if (OP == INTEGRATE) { // back to bytes: eighths, limited to 255, times a gain / 255; alpha becomes the brightness
+    const uint C255 = 0x3B808080u, F255 = 0x437F0000u; uvec4 i = min(at8(p.x, p.y) >> 3, uvec4(255)), c; uint g = m[param], q = xmul(g, C255), k = xfma(xfnms(q, F255, g), C255, q);
+    for (int n = 0; n < 4; n++) { c[n] = xmul(fb(float(i[n])), k); if (xgt(c[n], ONE)) c[n] = ONE; if (!xgt(c[n], 0u)) c[n] = 0u; r[n] = xtou(xmul(c[n], F255), 0) & 255u; }
+    r.x = xtou(xmul(xadd(xadd(xadd(xmul(c.x, 0u), xmul(c.y, 0x3E999999u)), xmul(c.z, 0x3F170A3Du)), xmul(c.w, 0x3DE147AEu)), F255), 0) & 255u;
+  } else if (OP == VIGNETTE) { // blends towards a colour by the distance from the middle. The console steps through each tile with sums that are cut off: so here.
+    int cols = w / tw, rows = h / th, tx = p.x / tw, ty = p.y / th, lx = p.x - tx * tw, ly = p.y - ty * th;
+    uint ic = xinv(cols), ir = xinv(rows), x0 = xmul(ic, fb(float(tx))), y0 = xmul(ir, fb(float(ty))), dy = xmul(xinv(th), xsub(xadd(y0, ir), y0)), y = xsteps(y0, dy, ly);
+    const uint TWO = 0x40000000u; uint X0 = xfms(x0, TWO, ONE), X1 = xfms(xadd(x0, ic), TWO, ONE), Y = xfms(y, TWO, ONE), d4 = xmul(xsub(X1, X0), xrecip(fb(float(tw) * 0.25)));
+    uint X = xsteps(xfma(d4, fb(float((lx & 3) - 4) * 0.25), X0), d4, (lx >> 2) + 1);
+    uint d = xrecip(xrsqrt(xfma(X, X, xmul(Y, Y)))), rr = xrecip(xsub(m[param + 1], m[param])), t = xclamp01(xfma(d, rr, xfnms(rr, m[param], 0u)));
+    const uint K = 0x3F808081u; uvec4 col = bytes(m[param + 3]), c = at4(p.x, p.y); uint k = xmul(xmul(t, t), xmul(xbyte(col.w), K)), nk = xsub(ONE, k); uvec4 to = uvec4(ONE, xmul(xbyte(col.z), K), xmul(xbyte(col.y), K), xmul(xbyte(col.x), K));
+    for (int n = 0; n < 4; n++) r[n] = xtou(xmul(xfma(xmul(xbyte(c[n]), K), nk, n == 0 ? k : xmul(to[n], k)), 0x3F7F0000u), 8) & 255u;
+  } else if (OP == GRAIN) { // how strong the grain is, by brightness
+    vec4 c = vec4(at4(p.x, p.y)); float l = add(add(mul(c.y, 0.00117647042), mul(c.z, 0.00231372518)), mul(c.w, 0.000431372493)), d = clamp(add(mul(l, 127.0), -0.5), 0.0, 127.0); int i = int(d); float e = d - float(i);
+    r = uvec4(min(uint(add(mul(float(m[param + i] & 255u), 1.0 - e), mul(float(m[param + min(i + 1, 127)] & 255u), e)) * 2.0), 255u), bytes(m[src2 + p.y * ss2 + p.x]).yzw);
+  } else if (OP == ILR) { // eight reflections of the picture, scaled about its middle, each with its tint. x runs from -1 in steps of 8 / w (four pixels), y in steps of 2 / h
+    const uint SCALE[8] = { 0xBE73CF3Du, 0xBE8E38E3u, 0xBEC4EC4Fu, 0xBF0E38E3u, 0xBF36DB6Du, 0xBF44EC4Fu, 0x40200000u, 0x3FA00000u }, TWO = 0x40000000u, MINUS1 = 0xBF800000u;
+    const uvec3 TINT[8] = { uvec3(21, 9, 27), uvec3(16, 12, 30), uvec3(12, 16, 24), uvec3(24, 21, 21), uvec3(30, 21, 12), uvec3(30, 9, 6), uvec3(30, 18, 9), uvec3(30, 9, 6) };
+    uint fw = fb(float(w)), fh = fb(float(h)), rw = xrecip(fw), rh = xrecip(fh), t = xmul(TWO, rw), dx = xfma(xfnms(t, fw, TWO), rw, t); t = xmul(TWO, rh); uint dy = xfma(xfnms(t, fh, TWO), rh, t), d4 = xmul(dx, 0x40800000u);
+    int lane = p.x & 3, groups = w / 20 * 5; uint x = lane == 0 ? MINUS1 : lane == 1 ? xsub(dx, ONE) : lane == 2 ? xsub(xadd(dx, dx), ONE) : xfms(dx, 0x40400000u, ONE), y = MINUS1;
+    // the console does not begin a row at -1 again: it takes 2 off where the row before ended, and the sums are cut off
+    x = xwalk(x, d4, groups, TWO, p.y, p.x >> 2); y = xsteps(y, dy, p.y);
+    uvec3 sum = uvec3(0);
+    for (int k = 0; k < 8; k++) { int ix = clamp(xtoi(xmul(x, xmul(fw, SCALE[k]))), -(w >> 1), (w >> 1) - 1), iy = clamp(xtoi(xmul(y, xmul(fh, SCALE[k]))), -(h >> 1), (h >> 1) - 1); sum += at4(ix + (w >> 1), iy + (h + 1 >> 1)).yzw * TINT[k]; }
+    r = uvec4(0, min(sum, uvec3(65535)) >> 8);
+  } else if (OP == ILRSHARP) { // adds the reflections' small picture (pic), turned about its middle and 0.7 times as large: red * 50, green * 20, blue * 10, / 256
+    // The console steps through each tile with sums that are cut off, and does not start a row where the one before started: so here.
+    int cols = w / tw, rows = h / th, tx = p.x / tw, ty = p.y / th, lx = p.x - tx * tw, ly = p.y - ty * th; const uint TWO = 0x40000000u;
+    uint ic = xinv(cols), ir = xinv(rows), x0 = xmul(ic, fb(float(tx))), y0 = xmul(ir, fb(float(ty))), X0 = xfms(x0, TWO, ONE), Y0 = xfms(y0, TWO, ONE);
+    uint DX = xsub(xfms(xadd(x0, ic), TWO, ONE), X0), DY = xsub(xfms(xadd(y0, ir), TWO, ONE), Y0), dx = xmul(xinv(tw), DX), dy = xmul(xinv(th), DY), d4 = xmul(dx, 0x40800000u);
+    uint X = xwalk(xfma(dx, fb(float(lx & 3)), X0), d4, tw >> 2, DX, ly, lx >> 2); uint Y = xsteps(Y0, dy, ly);
+    ivec4 q = ivec4(m[param + 4], m[param + 5], m[param + 6], m[param + 7]); int W = q.z - q.x, H = q.w - q.y; const uint SCALE = 0xBFB6DB6Du; // the picture's part: x0, y0, x1, y1; -1.42857134
+    int ix = max(min(xtoi(xmul(X, xmul(fb(float(W)), SCALE))), (W >> 1) - 1), -(W >> 1)), iy = max(min(xtoi(xmul(Y, xmul(fb(float(H)), SCALE))), (H >> 1) - 1), -(H >> 1));
+    uvec4 s = bytes(m[pic + (q.y + (H >> 1) + iy) * (int(m[param]) >> 2) + q.x + (W >> 1) + ix]); r = min(bytes(m[o]) + (min(s * uvec4(0, 50, 20, 10), uvec4(65535)) >> 8 & 255u), uvec4(255));
+  } else { m_store(o, uvec4(0)); return; } // not made yet: ADD, CLAMP, BLEND
+  m_store(o, r);
+}

@@ -1,0 +1,38 @@
+--- build/snapshots/src_before_crashfix/spu.cpp	2026-12-26 16:48:41.485893300 -0500
++++ runtime/src/spu.cpp	2026-12-26 17:04:00.507051400 -0500
+@@ -24,7 +24,9 @@
+ void spu_bind(SpuThread* t) { tl_spu = t; }
+ 
+ // ---- fatal errors
++extern bool trace_on; void trace_freeze(); void trace_dma(bool put, u32 lsa, u32 ea, u32 size, const SpuThread& t); void trace_dump(const char* dir); // kz3_heaptrace.cpp, TEMPORARY
+ void spu_die(SpuThread& t, const char* fmt, ...) {
++    if (trace_on) trace_freeze(); // TEMPORARY
+     char b[1024]; va_list v; va_start(v, fmt); vsnprintf(b, sizeof b, fmt, v); va_end(v);
+     char regs[512]; int n = 0;
+     for (int i = 0; i < 12; i++) n += snprintf(regs + n, sizeof regs - n, "%s$%d %08X%08X%08X%08X", i % 2 ? "  " : "\n    ", i, ((u32*)&t.c.r[i])[3], ((u32*)&t.c.r[i])[2], ((u32*)&t.c.r[i])[1], ((u32*)&t.c.r[i])[0]);
+@@ -36,7 +38,7 @@
+         }
+         if (k) fprintf(stderr, "\nSPU %08X (%s): registers $12-$127 that are not zero:%s\n", t.id, t.name, more.c_str());
+     }
+-    if (getenv("KZ_DUMP_MEM")) if (FILE* f = fopen("ls_dump.bin", "wb")) { fwrite(t.ls, 1, kSpuLsSize, f); fclose(f); }
++    if (const char* d = getenv("KZ_DUMP_MEM")) { static std::atomic<int> once{ 0 }; if (!once++) { const std::string dir = strlen(d) > 1 ? d : "."; if (FILE* f = fopen((dir + "/ls_dump.bin").c_str(), "wb")) { fwrite(t.ls, 1, kSpuLsSize, f); fwrite(t.c.r, 1, sizeof t.c.r, f); fclose(f); } trace_dump(dir.c_str()); } }
+     kz_fatal(nullptr, "SPU %08X (%s, program %s): %s\n  last MFC parameters lsa %X ea %08X_%08X size %X tag %u; registers as of the last function boundary:%s",
+              t.id, t.name, t.c.program ? t.c.program->name : "-", b, t.c.mfc.lsa, t.c.mfc.eah, t.c.mfc.eal, t.c.mfc.size, t.c.mfc.tag, regs);
+ }
+@@ -69,7 +71,7 @@
+ // Lines that SPUs sleep on. A DMA transfer into one wakes the sleeper; without this only conditional stores would.
+ alignas(64) static std::atomic<u32> sleep_on[16];
+ void spu_reset(SpuThread& t) {
+-    spu_context_init(t.c, t.ls, &t); t.c.mem = g_mem; t.c.sleep_on = (u32*)sleep_on;
++    spu_context_init(t.c, t.ls, &t); t.c.mem = trace_on ? nullptr : g_mem; t.c.sleep_on = (u32*)sleep_on;
+     t.res_ea = 0; t.atomic_ready = false; t.spin_count = 0;
+     t.stalled = t.stall_notify = 0; t.held.clear();
+     t.ev_status = t.ev_mask = 0; t.dec_base = kz_timebase(); t.out_full = false; t.in_mbox.clear();
+@@ -184,6 +186,7 @@
+     static const char hex[] = "0123456789ABCDEF"; for (u32 i = 0; i < std::min(size, 0x400u); i++) { *dbg_dma += hex[src[i] >> 4]; *dbg_dma += hex[src[i] & 15]; }
+ }
+ static void transfer(SpuThread& t, bool put, u32 lsa, u32 ea, u32 size) {
++    if (trace_on) trace_dma(put, lsa, ea, size, t); // TEMPORARY
+     if (!size) return; if (dbg_dma) dbg_transfer(put, lsa, ea, put ? std::min(size, kSpuLsSize - (lsa & kSpuLsMask)) : size, put ? t.ls + (lsa & kSpuLsMask) : g_mem + ea);
+     lsa &= kSpuLsMask;
+     if (size > 0x4000 || (size < 16 ? (size & (size - 1)) || ((lsa ^ ea) & 15) || (ea & (size - 1)) : ((size | lsa | ea) & 15)))
