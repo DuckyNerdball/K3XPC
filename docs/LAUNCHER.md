@@ -79,3 +79,11 @@ scripts that are not needed are not there. Defender finds nothing in the folder 
 
 `build/pkgplay.sh INSTALL RUN` starts an installed package as a player does (Skip Launcher) up to the main menu; `build/cases.py` shows the launcher with a missing update, encrypted files and another game.
 - 1.0.2, 29 December 2026: the launcher of 1.0.1 updated itself from the public release (3 of 328 files new, all equal to the zip).
+- 1.0.3, 29 December 2026: the launcher of 1.0.2 updated itself from the public release. The note in the data folder stays the old one: the updater leaves that folder alone.
+
+## REMOVE 3D FILMS (issue 10, 29 December 2026)
+The disc has 62 films for the 3D mode only (`MOVIES/STEREO`, `MOVIES/TABOO/STEREO`, 16.0 GB as Explorer counts, 17.2 billion bytes). The launcher offers to delete them in the player's folder when the game is there (states "ready" and "needs build"),
+never for an .iso or a read-only volume. It asks first ("NO, KEEP THEM" is chosen), deletes for good and says what came of it. `films3d.h`: only files `<name>_3D.BIK` right in a folder STEREO whose normal film `<name>.BIK` is there; each one is looked at again before it goes.
+In 3D the game then plays the normal film flat (`kz3_films.cpp`, hook 8EF5BC): before, it skipped the film. The rest of `TABOO` holds normal films and stays.
+Tests: `build/films3d_test.cpp` (24 checks on made-up folders). Test the button only on a copy made of hard links, never on a junction to the real disc folder.
+

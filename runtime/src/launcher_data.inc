@@ -163,7 +163,7 @@ void make_data_folder(const fs::path& f) {
 enum class Status { checking, combining, no_folder, no_game, iso_problem, other_disc, bad_archive, no_update, no_update_data, no_added_data, no_eboot, encrypted, not_elf, other_copy, needs_build, needs_shaders, building, build_failed, ready };
 struct Info {
     bool from_data_folder = false; // found in UPDATE AND GAME DATA HERE (else in the folders k3xpc.cfg names, from before)
-    Status status = Status::checking; fs::path folder, iso, ps3_game, update, eboot, data, combined; Sfo sfo, update_sfo; std::string detail; bool have_update = false; Added added; Dlc dlc; std::string note; // have_update: 1.14 is there, by its EBOOT or by its papers; note: what is odd about it, though it works. folder: the disc's (holding PS3_GAME); iso: the file it was opened from, if it is one; update: update 1.14's; data: where its patches are, when not there; combined: put together, what the game runs
+    Status status = Status::checking; fs::path folder, iso, ps3_game, update, eboot, data, combined; Sfo sfo, update_sfo; std::string detail; bool have_update = false; Added added; Dlc dlc; Films3d films; std::string note; // have_update: 1.14 is there, by its EBOOT or by its papers; note: what is odd about it, though it works. folder: the disc's (holding PS3_GAME); iso: the file it was opened from, if it is one; update: update 1.14's; data: where its patches are, when not there; combined: put together, what the game runs
 };
 std::mutex info_lock; Info info; std::atomic<int> check_serial{ 0 };
 std::unique_ptr<GameBuild> build; std::thread build_thread; ULONGLONG build_started = 0;
@@ -223,6 +223,7 @@ void check() {
                 r.combined = root / "userdata/update" / r.sfo.title_id; const ULONGLONG t0 = GetTickCount64(); ok = combine(u.folder, u.elf, p.data.folder, r.combined, papers ? "" : update_sfo_for(r.sfo.title_id), r.detail); kz_log("launcher: combined in %.1f s%s%s", (GetTickCount64() - t0) / 1000.0, ok ? "" : ": ", ok ? "" : r.detail.c_str()); if (!ok) r.status = Status::no_update_data; r.eboot = r.combined / "USRDIR/EBOOT.elf"; }
             if (ok) r.status = !game_build_current(root, r.eboot, root / "game") ? Status::needs_build : game_shaders_ready(root / "game", root / "userdata/gpu", packs_id(r.dlc.file)) ? Status::ready : Status::needs_shaders;
         }
+        if (r.iso.empty() && (r.status == Status::ready || r.status == Status::needs_build)) r.films = films3d_find(r.ps3_game); // what the launcher can offer to remove (films3d.h)
         std::lock_guard g(info_lock); if (serial == check_serial) info = r;
     } catch (const std::exception& e) { kz_log("launcher: looking through %s failed: %s", utf8(data_folder).c_str(), e.what()); Info r; r.status = Status::no_game; std::lock_guard g(info_lock); if (serial == check_serial) info = r; } }).detach();
 }

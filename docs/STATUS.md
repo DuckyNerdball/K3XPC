@@ -714,8 +714,21 @@ fragment program".
 
 **Stereoscopic 3D, issue 8 (29 December 2026).** The game's own 3D as an option, OFF by default: OPTIONS > SET UP 3D TV, side by side or top and bottom, 20 languages. Details and tests: docs/STEREO3D.md.
 - Not tried on a real 3D screen. 2D speed unchanged.
-- Installed in play/ (before: build/snapshots/play_before_stereo). Not released.
+- Installed in play/ (before: build/snapshots/play_before_stereo). Released in 1.0.3.
 
 **The Asian disc works (issue 7, 29 December 2026).** BCAS25008 as a decrypted .iso with its update 1.14: `data_ps3.psarc` byte for byte the USA disc's (`build/isocmp.py`), the decrypted EBOOT.elf and added_data_ps3.psarc too; 28 small patches of the update differ from the USA's (22 from the EU's).
 - The public 1.0.2 zip takes it as it is (`python build/fresh.py asia`): built, 38,170 shaders, a BOTZONE match, level 2-1, saves as BCAS25008-KILLZONE3. Its launcher only notes that it was not tested with this disc.
-- Listed officially since the same day (`kGameVersions`, launcher and package texts, README draft), checked in the launcher (`build/regioncases.py`). For the release after 1.0.2; not packaged or released. Asian map packs not tried.
+- Listed officially since the same day (`kGameVersions`, launcher and package texts, README draft), checked in the launcher (`build/regioncases.py`). Released in 1.0.3. Asian map packs not tried.
+
+**K3XPC 1.0.3 is public (29 December 2026).** Stereoscopic 3D and the Asian disc. Zip b2984be2…, source zip 854b918d…, commit 0cd7c6f. Tested with that zip: an installed 1.0.2 updated (68 s), 3D switched on in its menu, level 2-1; a fresh install with the Asian copy (83 s) and a BOTZONE match; the public files are the tested ones; a public 1.0.2 launcher updated itself (`build/selfup.py`, `build/insttest.py`).
+
+**Crash with CUSTOM CONTROLS at a gun or in a vehicle (issue 13), fixed 29 December 2026, installed in play/ (before: build/snapshots/play_before_issue13), not released.** Our own code (`gun_reloads`, kz3_input.cpp) looked for a mounted gun's weapons in the soldier who had walked last instead of in the
+gun. What it read there was no address: a crash on the main thread, lr 004DC5B0, mostly when Pyrrhus Evac begins after the first level. Needs a controller in use and CUSTOM CONTROLS on. Reproduced with 1.0.3 (two sections one after the
+other, `build/twosec.sh`); the gun is now read in its own update (hook 5F6BB4). The second log of that issue is no crash: the window was closed in the menu.
+
+**The Helghast visor of the prologue in wide pictures, fixed 29 December 2026, installed in play/ (before: build/snapshots/play_before_visor), not released.** In 21:9 and 32:9 its red grid was a box with hard edges in the middle; now it reaches the edges as in 16:9. Checked: all three sections of the prologue, 16:9, 16:10, 21:9, 32:9, highest FOV; renderer tests 611 of 611. See PC_SETTINGS.md, "Aspect ratio".
+
+**Issue 12, spawning by mouse in Guerrilla Warfare, fixed 29 December 2026, installed in play/ (before: build/snapshots/play_before_guerrilla), not released.** The row says SPAWN and has no points, so the pointer ignored it; a click on it or on the map spawns now. Checked: three maps, 21:9, after a death, during the countdown (nothing happens, as with Enter), career by mouse, controller, Warzone and Operations as before.
+
+**Issue 10, REMOVE 3D FILMS in the launcher, built 29 December 2026, installed in play/ (before: build/snapshots/play_before_films3d; sources: src_before_films3d), not released.** LAUNCHER.md. Checked on hard-linked copies: 62 files gone, a file in use, ESC and NO, a mounted .iso offers nothing; 2D as before;
+3D without them: chapters 2-1 and 4-1 flat with subtitles, on into the level; 3D with them as before. Not seen: the button on the page with PLAY (needs a built package: look at it with the next one), an install in a folder Windows protects. The new hook 8EF5BC needs the game code built again, as any release does.

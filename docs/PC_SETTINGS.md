@@ -97,6 +97,8 @@ GRAPHICS > ASPECT RATIO: AUTO (the screen's shape, the default), 16:9, 16:10, 21
 - The HUD works out places in the world with the player's frustum from `sub_0080BD78`, which only the HUD asks (seven callers): it gets a 16:9 one, since its page is 16:9.
 - `flat_draw` in `gpu/state.cpp` puts what is drawn flat (HUD, menus, films, loading) on a 16:9 page in the middle; whole layers, post effects, fades and backdrops fill the picture; a film gets black sides. What lies wholly beside the page is
   left out: the game draws a thin green frame just outside the screen round its films (x -1.011..-1.005).
+- The visor of the prologue is two models in front of the camera, drawn into a picture of their own (C1300000): the grid of red lines, which also darkens, and the signs. The grid is a third wider than 16:9, so its rim stood in a wide picture; `is_visor_grid`
+  (gpu/state.cpp, by its two programs) pulls it as wide or as high as the picture. The signs stay in the middle. `KZ_FLAT_ALL=N` lists every draw of one frame in N; `build/hudshape.sh RUN LEVEL NODE ASPECT SECONDS` takes the pictures.
 - Post effects: POST_KZ3.md, "Other shapes". Menu: RESOLUTION is a select of three values that all say the size, a step at a time like the FOV rows, because its list depends on the row above.
 - Tests: `KZ_ASPECT` = 0..4 with `KZ_HEIGHT` (alone it means 16:9); `KZ_SCREEN=WxH` pretends a screen; `KZ_FLAT_LOG=1` lists each kind of flat draw and where it was put; `KZ_ASPECT_LOG=1` who asks for the shape and the views made; `rsxreplay --width`;
   `build/same16.sh` compares every surface of four recordings with the renderer before this.

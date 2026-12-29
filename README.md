@@ -10,7 +10,7 @@ The whole campaign has been played through on K3XPC, from the first mission to t
 
 > The download contains nothing of the game: no code, no data, no pictures, no sound. You need your own copy of Killzone 3 and its update. K3XPC never decrypts anything.
 
-**[Download K3XPC 1.0.3](../../releases/latest)** · **[How to set it up (video)](https://youtu.be/4P264OBBNas)** · **[Showcase (video)](https://youtu.be/_-nyrqvrreQ)**
+**[Download K3XPC 1.0.4](../../releases/latest)** · **[How to set it up (video)](https://youtu.be/4P264OBBNas)** · **[Showcase (video)](https://youtu.be/_-nyrqvrreQ)**
 
 ## Screenshots
 
@@ -99,6 +99,7 @@ Graphics, display and controls are in PC SETTINGS, in the main menu and the paus
 - **BOTZONE with the DLC maps**, if you have them, including two the original never offered there.
 - **Trophies**, with a list in the main menu and a pop-up when you earn one. They are kept on your PC.
 - **20 languages**, also for everything K3XPC adds to the game.
+- **Save 16 GB**: a button in the launcher removes the films made only for 3D mode. It asks first, and needs the game as a folder, not an .iso.
 - **Skip cutscenes with Enter**, and quit to the desktop from the menu.
 
 ## What you need

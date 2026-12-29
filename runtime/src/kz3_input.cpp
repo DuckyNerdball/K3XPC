@@ -180,21 +180,29 @@ HOOK(004DD344) { // (profiles, 0 1 walking, 2 3 looking, player): the axis, 0 1 
 // One button with several actions (ACTIONS PER BUTTON: SEVERAL): pad_share.h says which of them a press means. What it has to know: the soldier's controller {+290 +294 the things to use in reach, 12 bytes each, the thing at -10, its data
 // at +18 of that, the action that uses it at +58 of the data; +2A8 a weapon to pick up; +2C1 it has been picked up with this press} (6979B8), and from which place in the code the engine asks for the action that gets one off a gun, a valve
 // or a charge, since that comes from the thing as well (5F6BB4, 61AC20, 612380). Vehicles: LandVehicleExit.
-static thread_local u32 soldier_now; static u32 foot_self, pad_body;   // whose update is running; the player's, if he was on foot since the last tick
+static thread_local u32 soldier_now; static u32 foot_self; static bool gun_magazine; // whose update is running; the player's, if he was on foot since the last tick; the gun he holds has a magazine
 static bool share_player(u32 at) { return pad_custom() && ld32(P(at)) == pad_user(); }
+static bool mapped(u32 a) { return mem_ok(a) && guest_mapped(a); }
 static PadShare::Set things_to_use(u32 self) {
-    PadShare::Set s; const u32 n = ld32(P(self + 0x290)), list = ld32(P(self + 0x294)); if (!n || n > 16 || !mem_ok(list)) return s;
-    for (u32 i = 0; i < n; i++) { const u32 h = ld32(P(list + i * 12)), d = mem_ok(h) ? ld32(P(h - 16 + 24)) : 0; if (mem_ok(d)) if (const u32 f = ld32(P(d + 0x58)); f < FN) s.add((int)f); } return s;
+    PadShare::Set s; const u32 n = ld32(P(self + 0x290)), list = ld32(P(self + 0x294)); if (!n || n > 16 || !mapped(list)) return s;
+    for (u32 i = 0; i < n; i++) { const u32 h = ld32(P(list + i * 12)), d = mapped(h) ? ld32(P(h - 16 + 24)) : 0; if (mapped(d)) if (const u32 f = ld32(P(d + 0x58)); f < FN) s.add((int)f); } return s;
 }
-static bool gun_reloads(u32 who) { // one of the two weapons of the mounted gun he holds has a magazine: {+10 its data: +10 {+C endless, +10 rounds}}, as 73EA5C asks
-    for (u32 a : { 700u, 712u }) { const u32 h = ld32(P(who + a)); if (!mem_ok(h)) continue; const u32 d = ld32(P(h - 8 + 16)), m = mem_ok(d) ? ld32(P(d + 16)) : 0; if (mem_ok(m) && !P(m + 12)[0] && (s32)ld32(P(m + 16)) > 0) return true; } return false;
+static bool gun_reloads(u32 gun) { // one of the two weapons of a mounted gun has a magazine: {+10 its data: +10 {+C endless, +10 rounds}}, as 73EA5C asks
+    for (u32 a : { 700u, 712u }) { const u32 h = ld32(P(gun + a)); if (!mapped(h)) continue; const u32 d = ld32(P(h - 8 + 16)), m = mapped(d) ? ld32(P(d + 16)) : 0; if (mapped(m) && !P(m + 12)[0] && (s32)ld32(P(m + 16)) > 0) return true; } return false;
+}
+// The update of the player's hands at a mounted gun: (controller). +20 is the gun, not the soldier. Until 29 December 2026 the weapons were looked for in the soldier who had walked last, where other things stand: a crash as soon as they
+// looked like an address, mostly in Pyrrhus Evac, which begins at a gun (K3XPC's issue 13). They are looked at here, while the gun is certainly there.
+HOOK(005F6BB4) {
+    const u32 gun = ld32(P((u32)ctx.r[3] + 0x20)); orig_005F6BB4(ctx, base);
+    if (pad_custom() && mapped(gun) && (!kz3_split() || user_of(joystick_of(ctx, base, gun)) == pad_user())) { gun_magazine = gun_reloads(gun);
+        if (static const bool log = getenv("KZ_SHARE_LOG") != nullptr; log) if (static u32 was; was != gun) { was = gun; for (u32 a : { 700u, 712u }) if (const u32 h = ld32(P(gun + a)); mapped(h)) { const u32 d = ld32(P(h - 8 + 16)), m = mapped(d) ? ld32(P(d + 16)) : 0; kz_log("share: gun %08X weapon %08X: endless %d, %d rounds", gun, h - 8, mapped(m) ? P(m + 12)[0] : -1, mapped(m) ? (s32)ld32(P(m + 16)) : -1); } } }
 }
 static void share_tick(Joy& j, u32 at, bool listens) { // the engine has just read the controller
     if (!share_player(at)) { j.share.clear(); j.asked = {}; j.leave = -1; return; }
-    const u32 self = foot_self; foot_self = 0; const PadShare::Set asked = j.asked; const int leave = j.leave; j.asked = {}; j.leave = -1;
+    const u32 self = foot_self; foot_self = 0; const PadShare::Set asked = j.asked; const int leave = j.leave; j.asked = {}; j.leave = -1; const bool magazine = gun_magazine; gun_magazine = false;
     if (!listens || keys_play(at)) j.share.clear(); else {
         static const PadLayout game = pad_first_layout(); u32 raw[PB_COUNT]; signed char button[FN]; for (int b = 0; b < PB_COUNT; b++) raw[b] = ld32(P(at + 4 + b * 4)); for (int f = 0; f < FN; f++) button[f] = (signed char)custom_button(f);
-        const bool foot = self != 0; const PadShare::Set near_use = foot ? things_to_use(self) : PadShare::Set{}; const bool weapon = foot && ld32(P(self + 0x2A8)), reloads = !foot && leave >= 0 && mem_ok(pad_body) && gun_reloads(pad_body);
+        const bool foot = mapped(self); const PadShare::Set near_use = foot ? things_to_use(self) : PadShare::Set{}; const bool weapon = foot && ld32(P(self + 0x2A8)), reloads = !foot && leave >= 0 && magazine;
         j.share.tick({ raw, button, game.button, asked, leave, foot, near_use, weapon, foot && P(self + 0x2C1)[0], reloads, pad_crouch_toggle(), pad_sprint_toggle(), now_ms() });
         if (static const bool log = getenv("KZ_SHARE_LOG") != nullptr; log) { static std::string was; char b[200]; int n = snprintf(b, sizeof b, "share: %s use", foot ? "foot" : j.share.ride ? "rides" : "-"); for (int f = 0; f < FN; f++) if (near_use.has(f)) n += snprintf(b + n, sizeof b - n, " %d", f); n += snprintf(b + n, sizeof b - n, " weapon %d leave %d reloads %d", weapon, leave, reloads);
             for (int k = 0; k < PB_COUNT; k++) if (j.share.claim[k]) n += snprintf(b + n, sizeof b - n, " [%d %d]", k, j.share.claim[k]); if (was != b) { was = b; kz_log("%s", b); } }
@@ -232,7 +240,6 @@ static bool aims(PPUContext& ctx, u8* base, u32 who) { u32 weapon = 0, hip = 1; 
 // Others of the first person belong to what the soldier does: in cover (the cover's data +C4), a knife attack (+34), at a gun (+164), reloading (a weapon's +20C), at an ammo box, a valve or a door (+AC), dying. Until 29 December 2026 those kept 80 degrees, and
 // the view jumped there and back (K3XPC's issue 4). They are met when they begin (camera_met).
 constexpr u32 CAMERA = 0xF46B98, DEATH = 0xF47220, SIGHTS = 0xF76AD0; static bool a_record(u32 t) { return t == CAMERA || t == DEATH; } // the first person's (FirstPersonCameraEntityResource) and the one that goes on when the player dies
-static bool mapped(u32 a) { return mem_ok(a) && guest_mapped(a); }
 struct Cam { float world, arms, put_world, put_arms; bool aims; std::set<float> given; }; static std::map<u32, Cam> cams; static std::recursive_mutex cams_m; // given: every angle of the world it had
 // A camera at work {+1C table F468F8, +E4 its record, +164 the angle of the world} takes the angle from its record only while it begins (35FE98: so much of the record before, so much of its own). Those that began are kept here, and one whose angle came from a
 // record of the player's follows it; an angle that the engine changes itself (a film, a fade between two cameras) is another number and stays.
@@ -274,7 +281,7 @@ HOOK(00AEAD80) {
     orig_00AEAD80(ctx, base);
 }
 HOOK(0069A078) { // the soldier's turning: (controller, seconds). +20 the soldier, +34C the help, +A0 how far he looks up; the soldier: +E4 his data {+2C0 sideways, +9C up, degrees per second}, +1C4 +1C8 the limits
-    const u32 self = (u32)ctx.r[3], who = ld32(P(self + 0x20)); const float dt = (float)ctx.f[1].d; if (!mem_ok(who)) { orig_0069A078(ctx, base); return; } const u32 data = ld32(P(who + 0xE4)); const u32 at = kz3_split() ? joystick_of(ctx, base, who) : 0, user = user_of(at); const bool mouse = at ? keys_play(at) : kbm_active(); if (user == pad_user()) pad_body = who;
+    const u32 self = (u32)ctx.r[3], who = ld32(P(self + 0x20)); const float dt = (float)ctx.f[1].d; if (!mem_ok(who)) { orig_0069A078(ctx, base); return; } const u32 data = ld32(P(who + 0xE4)); const u32 at = kz3_split() ? joystick_of(ctx, base, who) : 0, user = user_of(at); const bool mouse = at ? keys_play(at) : kbm_active();
     if (static const bool log = getenv("KZ_COOP_LOG") != nullptr; log) if (static u64 next[2]; now_ms() > next[user]) { next[user] = now_ms() + 100; const Joy* j = joy(at ? at : player_at); // tests: where each player is, and what his joystick says
         kz_log("player %u: joystick %08X mouse %d at %.2f %.2f %.2f looks %.1f up %.1f keys %d %d", user + 1, at, mouse, ldf(who + 0xD0), ldf(who + 0xD4), ldf(who + 0xD8), atan2f(ldf(who + 0xB0), ldf(who + 0xB4)) * 57.29578f, ldf(self + 0xA0) * 57.29578f, j ? (int)(j->st[A_FORWARD] & 1) : -1, j ? (int)(j->fn[F_FIRE] & 1) : -1); }
     if (user) { camera_angles(ctx, base, who); aiming_now = aims(ctx, base, who); Within w(1, 0, 0, dt, false); orig_0069A078(ctx, base); return; } // the second player of a split screen game

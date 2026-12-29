@@ -416,6 +416,10 @@ static bool is_vignette() {
     if (fprog->hash != 0x69609CDE244F8F75ull) return false; const u32* r = &reg[TEX >> 2]; if ((r[1] & 3) != 1 || r[6] != 0x01000100 || (r[1] >> 8 & 0x9F) != 0x88) return false;
     static std::unordered_map<u32, bool> seen; auto [it, fresh] = seen.emplace(r[0], false); if (fresh) { const u32 ea = LOCAL_EA + r[0]; guest_read(ea, 65536); const u64 h = hash_bytes(guest(ea), 65536); it->second = h == VIGNETTE_PICTURE; } return it->second;
 }
+// Killzone 3's prologue is seen through a Helghast's visor: models hanging in front of the camera, drawn into a picture of their own. One is a grid of red lines that also darkens what is behind it, a third wider than a 16:9 picture; its rim
+// stood in the middle of a wider one, as a red box with bare sides. It is pulled as wide (or as high) as the picture, so that its rim stays outside as on a console. It finds the depth of the scene by the pixel, not by its own corners, so that
+// goes on being right. The signs of the visor are another model and stay in the middle with the rest of the HUD.
+static bool is_visor_grid() { return KZ_GAME == 3 && vprog->hash == 0x3182F7ACAAB4EC41ull && fprog->hash == 0x52CF54A91A61B8D7ull; }
 // ---- ASPECT RATIO: what is drawn flat onto the finished picture
 // With a picture that is not 16:9 everything the camera sees is drawn right (kz3_aspect.cpp), but the engine lays out the HUD, the menus and the films on a page of 1280x720, which would be
 // pulled wide with the picture. They all go through a matrix in c[0..3] (the maps of a match: c[256..259]) that no camera of the world has. Such a draw is put on a 16:9 page in the middle of the picture, unless
@@ -508,7 +512,11 @@ static void draw_now() {
     float page_x = 1, page_y = 1; static const bool flat_log = getenv("KZ_FLAT_LOG") != nullptr;
     if (const float shape = res_shape(); (shape != 1 || flat_log) && !t.own && t.w == 1280 && t.h == 720) {
         const u32 f0 = R(VTXFMT); const bool known = !imm && !use_inline && (f0 & 15) == VT_F && (f0 >> 4 & 15) >= 3; const Flat f = flat_draw(t, vi, ix, known ? guest(start[0]) : nullptr, f0 >> 8 & 255);
+        if (is_visor_grid()) { if (shape > 1) page_x = shape; else page_y = 1 / shape; }
         if (flat_log && !f.flat) for (u16 c : vi.consts) if (c < 508 && std::fabs(consts[c][0] - .0015625f) < 1e-6f && std::fabs(consts[c + 1][1] + .00277778f) < 1e-6f) { static std::set<u64> had; if (had.insert(vprog->hash ^ c).second) kz_log("flat: NOT MOVED though its matrix (c[%u]) is the page's: draw %llu, vp %016llX fp %016llX, depth %d", c, (unsigned long long)frame_stats.draws, vprog->hash, fprog->hash, t.depth != nullptr); }
+        static const u64 flat_all = getenv("KZ_FLAT_ALL") ? atoi(getenv("KZ_FLAT_ALL")) : 0; if (flat_all && flip_count % flat_all == 0 && flip_count) { // every flat draw of one frame in so many, and the draws onto the finished picture that are not known as flat
+            const u32 tm = fi.tex_mask, u0 = tm ? __builtin_ctz(tm) : 0; char w[160]; kz_log("page: %llu %s vp %016llX fp %016llX n %u x %.3f..%.3f y %.3f..%.3f to %08X blend %X %X tex %08X %ux%u%s m %.6f %.6f %.6f %.6f / %.4f %.4f %.4f %.4f%s", (unsigned long long)frame_stats.draws, f.flat ? "flat" : "NOT", vprog->hash, fprog->hash, ix.count, f.x0, f.x1, f.y0, f.y1, t.color[0] ? t.color[0]->ea : 0, R(BLEND_ENABLE) & 1, R(0x314),
+                tm ? units[u0].r[0] : 0, tm ? units[u0].r[6] >> 16 : 0, tm ? units[u0].r[6] & 65535 : 0, tm && units[u0].drawn ? "*" : "", consts[0][0], consts[1][0], consts[2][0], consts[3][0], consts[0][3], consts[1][3], consts[2][3], consts[3][3], (rsx_where ? (rsx_where(w, sizeof w), w) : "")); }
         if (f.flat) {
             const bool wide = f.x0 <= -.93f && f.x1 >= .93f, high = f.y0 <= -.93f && f.y1 >= .93f, larger = f.x1 - f.x0 > 2.1f && f.y1 - f.y0 > 2.1f; /* the pages sway by a few hundredths */ bool drawn = false; for (u32 m = fi.tex_mask; m; m &= m - 1) drawn |= units[__builtin_ctz(m)].drawn; drawn |= fprog->hash == 0x370BDC488BD2A6FEull; /* the finished frame with its grain, when the SPUs made it: it comes from memory like a film */
             // What stays: whole layers, the post effects; fades and bars without a picture; what is larger than the page, the drifting backdrop of the menus and the grain over it. A picture as large as the page is a film: black beside it.
