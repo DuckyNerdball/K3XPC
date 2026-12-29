@@ -389,7 +389,7 @@ static void record_draws(VkCommandBuffer cb, Batch& b) {
     case Cmd::QUERY_END: vkCmdEndQuery(cb, b.queries, c.index); break;
     case Cmd::DRAW: {
         const DrawCmd& d = b.draws[c.index]; const DrawState& n = d.s; draws_seen++;
-        VkPipeline p = d.pipe->ready.load(std::memory_order_acquire) ? d.pipe->p.load() : pipeline_wait(d.pipe);
+        VkPipeline p = d.pipe->ready.load(std::memory_order_acquire) ? d.pipe->p.load() : pipeline_wait(d.pipe); if (!p) break;
         if (p != pipe) { vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p); pipe = p; }
         if (d.vs_off != vs || d.fs_off != fs) { u32 dyn[2] = { vs = d.vs_off, fs = d.fs_off }; vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout, SET_STATE, 1, &state_set, 2, dyn); }
         if (d.tex && d.tex != tex) vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout, SET_TEX, 1, &(tex = d.tex), 0, nullptr);

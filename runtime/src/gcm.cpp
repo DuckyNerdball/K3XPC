@@ -263,6 +263,7 @@ static void need_aside() { // the next frame has come to something that must not
 }
 static void fifo_main() {
     // The engine and the GPU both wait for this thread, so it comes before the others.
+    rsx_where = [](char* t, size_t n) { snprintf(t, n, "at %08X, written up to %08X", bs(ctl(4).load()), bs(ctl(0).load())); };
     u32 ret = ~0u, get = 0, last_put = ~0u, wait = 0; u64 since = 0; thread_critical(); thread_role('q'); { const char* e = getenv("KZ_QPRIO"); SetThreadPriority(GetCurrentThread(), e ? atoi(e) : THREAD_PRIORITY_HIGHEST); } rsx_user_signal = user_signal; rsx_need_aside = need_aside;
     auto rd = [](u32 io) { u32 e = gcm_io_to_ea(io); if (!e) kz_fatal(nullptr, "gpu: command fetch from unmapped IO offset %08X", io); return ld32(P(e)); };
     for (u32 idle = 0;;) {

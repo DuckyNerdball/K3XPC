@@ -20,6 +20,7 @@ struct RsxBackend {
 inline void (*rsx_need_aside)();                                       // the renderer needs that part done: waits for the job and runs it
 constexpr u32 RSX_USER_SIGNAL = 1;                                      // in place of a label: the user interrupt with this value, through rsx_user_signal
 inline void (*rsx_user_signal)(u32 value);
+inline void (*rsx_where)(char* text, size_t size);                     // for the log: where the queue is in the commands and how far the engine has written
 extern const RsxBackend rsx_null, rsx_vulkan;
 
 // Capture (KZ_CAPTURE=file [KZ_CAPTURE_FROM=flip KZ_CAPTURE_FLIPS=count]): the command stream and the memory the renderer reads.

@@ -570,8 +570,10 @@ Words Fp::run() {
 // Twice on 26 December 2026 a draw named memory that held no program: 16 bytes "AC3C205F ..", an instruction that writes no component and is the last one (The Reckoning), and one that begins with
 // opcode 3F, which the chip does not have (Icy Incursion). The console's chip runs whatever is there; stopping the game for it helps nobody. Told from a real program that lacks support here, which must stop:
 // it cannot be translated, and it writes no output and discards nothing, or has an opcode that does not exist.
-void fp_check(const u8* code, const FpInfo& info, u32 control) {
-    FpOptions o; o.control = control; bool none = !info.out_mask && !info.kill && !(control & 0xE);
+// 29 December 2026 (K3XPC's issue 3): 64 bytes of something else that began like a program with an output passed that test, and the game stopped when the pipeline was to be made ("operand limit 6"). All programs of the
+// game's archive and EBOOT can be translated (rsx_tests programs, docs/LAUNCHER.md), so memory a draw names that cannot be is none of them: whole.
+void fp_check(const u8* code, const FpInfo& info, u32 control, bool whole) {
+    FpOptions o; o.control = control; bool none = whole || (!info.out_mask && !info.kill && !(control & 0xE));
     for (u32 at = 0; at < info.size;) { Inst i(code + at); none |= i.op == 0x3F || i.op > 0x46; at += i.has_const ? 32 : 16; }
     if (none) try { fp_translate(code, info, info.consts, o); } catch (Unhandled& e) { char b[200]; snprintf(b, sizeof b, "%u bytes, first word %08X, %s", info.size, fp_word(code), e.what()); throw NoProgram(b); }
 }

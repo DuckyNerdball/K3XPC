@@ -264,6 +264,18 @@ the chip does not have (Icy Incursion, section 3). The game stopped with "modifi
 Now such memory is told from a program (`fp_check`: cannot be translated, and writes no output or has an opcode that does not exist), looked at again for up to 32 ms, and only then is the draw left out, as above. A real
 program that lacks support still stops the game. The log says which it was: `no program at .. : the engine wrote it late` or `nothing came within 32 ms`. **Why it happens is not known.** Search: `build/garbage.sh ROUNDS`.
 
+**29 December 2026 (K3XPC's issue 3, a BOTZONE match, version 1.0.1, RTX 5070): it stopped the game after all.** In 553,000 frames eleven draws were left out as above; the twelfth address held 64 bytes that wrote an output, so `fp_check` took
+them for a program, and making the pipeline failed: "operand limit 6 at quad 0", which ended the game. The same bytes in `tests/rsx` ("no program drawn") stop the old code with the same words. Now
+- a program the renderer has not met is worked on in one copy (before, it was looked at, checked and copied one after the other, while the engine could write there);
+- it must be translatable as a whole (`fp_check(.., whole)`). All programs of the archive are, so what is not is none of them; the draw is left out;
+- what is translatable but cannot be made into a pipeline stops the game only if it is a program of the archive (`foresee_has`), a real gap. Anything else is left out and logged (`cannot` in pipeline.cpp; `pipeline_wait` gives nothing, `vk.cpp` skips the draw).
+What the log of that player says about the reason: in all 8 cases where the memory changed during the 32 ms, more rubbish followed, never a program. So the queue does not come too early; the memory belongs to something else by then
+(16-bit floats: vertices). And each case was a frame of 25 to 59 ms, which was our waiting. It is 2 ms at most now.
+The log has a second line for each case: how many draws had the same address before it, where the queue is, how far the engine has written, and the first 128 bytes. Two cases caught with it (The Reckoning, section 2, four games at
+once, no fps limit): the queue is near the end of a frame's commands, the engine has just begun to write the next frame's (put 10008 and 13008, at the start of the ring), and vertices of the new frame lie where the program was. All eleven of the player's draws are
+of one kind, target 02200000 with format 148, late in the frame. INFERRED: the engine gives a late job of the old frame memory that already belongs to the new one, a race that the console's slower pace hides. Not found in the engine's code.
+It is not the early "frame done" label or a queue that is behind: `KZ_QUEUE_BEHIND=60` (the queue stands still for 60 ms at one draw in 4000) brought none in 16,000 frames, with and without `KZ_EARLY_LABEL=0`. Searches: `build/progstress.sh SECONDS`, `build/earlyab.sh SECONDS ENV_A ENV_B`.
+
 ## Killzone 3 performance (20 December 2026)
 Measured on the level "Evacuation Orders" (Continue), RTX 3080 and i7-13700KF. That machine is not a modest one: its graphics card has room where an older one has none, and its fast cores hide
 what the drawing thread costs. Numbers from it are upper bounds for what others will see.

@@ -15,6 +15,8 @@
 #include "../port_settings.h"
 #include "../cpus.h"
 #include <algorithm>
+#include <chrono>
+#include <thread>
 #include <numeric>
 #include <array>
 #include <memory>
@@ -63,6 +65,7 @@ static void set_defaults() { // what the console's library sets up before the en
 }
 
 // ---- memory
+static u32 prog_uses;                                                  // draws since the engine last set the fragment program's address
 struct BadAddress { const char* what; u32 off; }; static bool drawing;      // a draw with data at an address that is not mapped is left out; anything else with such an address stops the game
 u32 dma_ea(u32 dma, u32 off, const char* what) {
     if (dma == 0xFEED0000) return LOCAL_EA + off;
@@ -453,8 +456,10 @@ static void draw_now() {
         if (vp_dirty) { u32 start = R(VP_START); if (start >= 512) kz_fatal(nullptr, "gpu: vertex program starts at %u", start);
             u32 n = start; while (n < 511 && !(vp_mem[n * 4 + 3] & 1)) n++; static std::unordered_map<u64, VProg*> known; VProg*& kn = known[hash_bytes(&vp_mem[start * 4], (n + 1 - start) * 16)]; if (kn) { vprog = kn; vp_dirty = false; } else { static u8 be[512 * 16]; for (u32 i = start * 4; i < 2048; i++) { u32 w = __builtin_bswap32(vp_mem[i]); memcpy(be + (i - start * 4) * 4, &w, 4); } vprog = kn = vprog_get(be, 512 - start, start); vp_dirty = false; } }
         u32 sp = R(SHADER_PROGRAM), loc = sp & 3; if (loc != 1 && loc != 2) kz_fatal(nullptr, "gpu: fragment program address %08X", sp); u32 ea = dma_ea(loc == 1 ? 0xFEED0000 : 0xFEED0001, sp & ~3u, "fragment program");
-        if (watch_is_gpu_owned(ea, 4096)) if (const u32 n = surface_gap(ea, 4096); n == 4096 || watch_is_gpu_owned(ea, n)) surfaces_flush_pages(ea, n, "program"); fprog = fprog_get(ea, R(SHADER_CONTROL));
-    } catch (NoProgram& e) { static u32 n; if (++n <= 12 || n % 1000 == 0) kz_log("gpu: no fragment program at %08X (%s), %u so far, with vertex program %016llX", R(SHADER_PROGRAM), e.what(), n, vprog ? (unsigned long long)vprog->hash : 0ull); throw BadAddress{ "fragment program (memory that holds none)", R(SHADER_PROGRAM) }; // left out: draw()
+        if (watch_is_gpu_owned(ea, 4096)) if (const u32 n = surface_gap(ea, 4096); n == 4096 || watch_is_gpu_owned(ea, n)) surfaces_flush_pages(ea, n, "program"); fprog = fprog_get(ea, R(SHADER_CONTROL)); prog_uses++;
+    } catch (NoProgram& e) { static u32 n; if (++n <= 12 || n % 1000 == 0) { kz_log("gpu: no fragment program at %08X (%s), %u so far, with vertex program %016llX", R(SHADER_PROGRAM), e.what(), n, vprog ? (unsigned long long)vprog->hash : 0ull);
+        const u8* m = g_mem + dma_ea((R(SHADER_PROGRAM) & 3) == 1 ? 0xFEED0000 : 0xFEED0001, R(SHADER_PROGRAM) & ~3u, "fragment program"); char w[80] = "", t[32 * 9 + 1]; if (rsx_where) rsx_where(w, sizeof w); for (int i = 0; i < 32; i++) snprintf(t + i * 9, 10, "%08X ", __builtin_bswap32(((const u32*)m)[i]));
+        kz_log("gpu:   %u draws had this address before it, program %016llX the last; commands %s; there now: %s", prog_uses, prog_uses && fprog ? (unsigned long long)fprog->hash : 0ull, w, t); } throw BadAddress{ "fragment program (memory that holds none)", R(SHADER_PROGRAM) }; // left out: draw()
     } catch (Unhandled& e) { kz_fatal(nullptr, "gpu: %s", e.what()); }
     if (aside_mind(false)) return draw_now();
     if (KZ_GAME == 2 && post_off & FX_VIGNETTE && is_vignette()) return;
@@ -638,6 +643,7 @@ static void conditional(u32 v) {
 // The engine looks main memory up in the table of mapped megabytes. For an address outside, such as one relative to a buffer that does not exist (any more), it gets FFFx xxxx, which the console's chip could not read
 // either. Seen once, seconds after RESTART SECTION; docs/RENDERER.md. Nothing sensible can be drawn then, so the draw is left out and described in the log.
 static void draw() { Slow slow("draw", (u32)frame_stats.draws);
+    static const u32 behind = [] { const char* e = getenv("KZ_QUEUE_BEHIND"); return e ? (u32)atoi(e) : 0; }(); if (behind) { static u32 r = 1; r = r * 1664525 + 1013904223; if (r >> 16 < 65536 / 4000) std::this_thread::sleep_for(std::chrono::milliseconds(behind)); } // tests: now and then (one draw in 4000) the queue stands still for so many ms: does the engine keep what the draws behind it need?
     drawing = true; try { draw_now(); } catch (const BadAddress& b) {
         static u32 count; if (++count <= 12 || count % 1000 == 0) {
             kz_log("gpu: draw left out (%u so far), %s at unmapped IO offset %08X: base %08X, index base %08X, %zu batches from %u, index buffer %08X type %X, vertex program %u, fragment program %08X, target %08X format %08X", count, b.what, b.off, R(VB_BASE_OFFSET), R(VB_BASE_INDEX), batches_.size(), batches_.empty() ? 0 : batches_[0].first, R(INDEX_OFFSET), R(INDEX_FORMAT), R(VP_START), R(SHADER_PROGRAM), R(0x210), R(RT_FORMAT));
@@ -687,7 +693,7 @@ void backend_method(u32 m, u32 v) {
         case TRIGGER: reg[i] = v; trigger(m, v); return;
         case NOTED: reg[i] = v; written[i] = true; return;
         case EXPECT: reg[i] = v; written[i] = true; expect_check(i); return;
-        case PROGRAM: { // the engine has just written the program, on another core: fetched now it is here when the draw compares it
+        case PROGRAM: { prog_uses = 0; // the engine has just written the program, on another core: fetched now it is here when the draw compares it
             reg[i] = v; const u32 at = (v & 3) == 1 ? LOCAL_EA + (v & ~3u) : gcm_io_to_ea(v & ~3u); if (at) for (u32 k = 0; k < 512; k += 64) _mm_prefetch((const char*)g_mem + at + k, _MM_HINT_T0); return; }
         }
         kz_fatal(nullptr, "gpu: unknown method %04X = %08X", m, v);

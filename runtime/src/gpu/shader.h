@@ -74,7 +74,7 @@ struct FpOptions {
     bool operator==(const FpOptions&) const = default;
 };
 FpInfo fp_scan(const u8* code, u32 max_bytes, u32 control);             // microcode as stored in guest memory
-void fp_check(const u8* code, const FpInfo& info, u32 control);         // NoProgram when this cannot be a program at all: the draw is left out
+void fp_check(const u8* code, const FpInfo& info, u32 control, bool whole = false); // NoProgram when this cannot be a program at all: the draw is left out. whole: whatever cannot be translated
 // buffered: ascending subset of FpInfo::consts that is read from the uniform block; the rest become literals.
 // Uniform block FS: vec4 wpos, misc {ddy sign, alpha reference, integer 0, 0}; vec4 c[buffered]; vec4 texel scale {1 / texture size, 1 / target size}[one per unit in tex_mask with TK_UNNORM or TK_SAMPLES]; uvec4 pattern[8] if stipple
 std::vector<u32> fp_translate(const u8* code, const FpInfo& info, const std::vector<u16>& buffered, const FpOptions& opt);

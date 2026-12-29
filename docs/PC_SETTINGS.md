@@ -81,6 +81,8 @@ The game's cameras are data (class 0xF61B84): `+68` zoom, `+6C` the horizontal a
 these numbers for the player's camera and for the sights of the weapon in hand, and the engine goes from one to the other by itself. FIELD OF VIEW, WEAPON FOV and AIMING FOV stand for 80, 60 and 70; everything else changes in proportion. Telescopic sights (less than 40 degrees) keep their power.
 The camera copies its angle (`+130`) when a level begins, so that copy is changed as well. The mouse stays exact (measured at 110 degrees: 0.0001 degrees per frame). Cut scenes, mounted guns and vehicles are not changed.
 
+In Killzone 3 cover, melee, mounted and heavy guns, ammo boxes, valves and dying follow the setting too since 29 December 2026 (docs/INPUT_KZ3.md); films and vehicles seen from outside do not.
+
 Killzone 3, 27 December 2026 (the user's wish): while FIELD OF VIEW is above the game's 80, the DISPLAY page says beside the slider that a wider view can cause visual glitches and to lower it if one is seen
 (`PORTA-7`, `txt_warn`; 20 languages). Not for WEAPON FOV and AIMING FOV, and not at 80 or less.
 

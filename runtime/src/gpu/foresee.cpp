@@ -134,6 +134,7 @@ bool gather(const std::string& dir, const Sources& from, Found& f, bool& fresh) 
 }
 
 // ---- what goes with which name
+std::unordered_set<u64> archive_has; std::atomic<bool> archive_read{ false }; // foresee_has
 struct Vp { u64 hash = 0, sig = 0; VpInfo info; const std::vector<u8>* code = nullptr; bool ok = false; };
 struct Fp { u64 hash[2]{}, sig = 0; FpInfo info; const std::vector<u8>* code = nullptr; bool ok = false; };
 u64 signature(const Program& p) { std::vector<u32> w = { p.kind ? p.control : p.in_mask }; for (auto [a, n] : p.names) if (p.kind || p.in_mask >> a & 1) { w.push_back(a); w.push_back(n); } return hash_bytes(w.data(), w.size() * 4); }
@@ -144,9 +145,11 @@ struct Layout { u8 attr[16][4]; u8 clamp; bool operator<(const Layout& o) const 
 u32 work(std::string dir, Sources from, std::vector<Drawn> lists) {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); SetThreadDescription(GetCurrentThread(), L"shaders ahead"); const u64 t0 = GetTickCount64(); static Found f; bool fresh = false; if (!gather(dir, from, f, fresh)) return 0;
     static std::vector<Vp> vp(f.p.size()); static std::vector<Fp> fp(f.p.size()); static std::deque<std::vector<u8>> keep; std::unordered_map<u64, std::vector<u32>> vat, fat; u32 nv = 0, nf = 0, odd = 0;
+    static const bool whole = getenv("KZ_AHEAD_WHOLE") != nullptr; // tests: every program of the archive as fprog_get looks at one it has not met; "left out" below has to stay the same (docs/RENDERER.md)
     for (u32 i = 0; i < f.p.size(); i++) { const Program& p = f.p[i]; try {
             if (!p.kind) { Vp& v = vp[i]; v.info = vp_scan(p.code.data(), (u32)p.code.size() / 16); v.hash = hash_bytes(p.code.data(), v.info.count * 16); v.sig = signature(p); v.code = &p.code; v.ok = true; vat[v.hash].push_back(i); }
-            else { Fp& q = fp[i]; q.info = fp_scan(p.code.data(), (u32)p.code.size(), p.control); fp_check(p.code.data(), q.info, p.control); for (int w = 0; w < 2; w++) q.hash[w] = fprog_hash(p.code.data(), q.info, w); fat[q.hash[0]].push_back(i); if (q.hash[1] != q.hash[0]) fat[q.hash[1]].push_back(i); q.sig = signature(p); q.code = &p.code; q.ok = true; } } catch (Unhandled&) { odd++; } }
+            else { Fp& q = fp[i]; q.info = fp_scan(p.code.data(), (u32)p.code.size(), p.control); fp_check(p.code.data(), q.info, p.control, whole); for (int w = 0; w < 2; w++) q.hash[w] = fprog_hash(p.code.data(), q.info, w); fat[q.hash[0]].push_back(i); if (q.hash[1] != q.hash[0]) fat[q.hash[1]].push_back(i); q.sig = signature(p); q.code = &p.code; q.ok = true; } } catch (Unhandled&) { odd++; } }
+    if (!archive_read) { for (auto& q : fp) if (q.ok) archive_has.insert({ q.hash[0], q.hash[1] }); archive_read.store(true, std::memory_order_release); }
     { std::set<u64> one; for (auto& q : fp) if (q.ok) one.insert(q.hash[0]); nv = (u32)vat.size(); nf = (u32)one.size(); } // different programs, whatever their names
     std::unordered_map<u64, std::set<Layout>> layouts; std::unordered_map<u64, std::set<State>> by_sig, by_prog; std::unordered_map<u32, std::map<u8, u32>> kinds; std::map<u32, std::map<State, u32>> targets; std::unordered_map<u64, std::set<u16>> clamps; u32 learnt = 0; // targets: by what a program writes
     for (auto& d : lists) { const auto a = vat.find(d.vhash), b = fat.find(d.fhash); if (d.k.points || d.k.stipple > 1 || !d.k.topology_class) continue;
@@ -173,6 +176,7 @@ constexpr u32 LIST_MAGIC = 0x4C50334B; struct Entry { u64 v, f; u32 flags; PipeK
 bool read_file(const std::filesystem::path& p, std::vector<u8>& d) { FILE* f = _wfopen(p.c_str(), L"rb"); if (!f) return false; _fseeki64(f, 0, SEEK_END); d.resize((size_t)_ftelli64(f)); rewind(f); const bool ok = fread(d.data(), 1, d.size(), f) == d.size(); fclose(f); return ok; }
 u64 zeroed_hash(const u8* code, size_t n, const std::vector<u16>& q, bool wide) { std::vector<u8> c(code, code + n); for (u16 x : q) if (x * 16u + 16 <= n) memset(&c[x * 16], 0, 16); return hash_bytes(c.data(), c.size()) * 3 + wide; }
 }
+bool foresee_has(u64 h) { return archive_read.load(std::memory_order_acquire) && archive_has.count(h); }
 void foresee_start(const std::string& dir, const Sources& from, std::vector<Drawn> lists) { std::thread([=] { work(dir, from, lists); }).detach(); }
 bool foresee_read(const std::string& dir, const Sources& from, u32 threads) { scan_workers = threads; Found f; bool fresh = false; return gather(dir, from, f, fresh); }
 u32 foresee_now(const std::string& dir, const Sources& from, std::vector<Drawn> lists) { return work(dir, from, std::move(lists)); }

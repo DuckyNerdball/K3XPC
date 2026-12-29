@@ -103,16 +103,21 @@ FProg* fprog_get(u32 ea, u32 control) {
     static struct { u64 start = 0; std::vector<FProg*>* v = nullptr; } quick[4096]; auto& qk = quick[(start * 0x9E3779B97F4A7C15ull) >> 52]; if (!qk.v || qk.start != start) { qk.v = &starts[start]; qk.start = start; } auto& cand = *qk.v; // (an unordered_map's entries stay where they are)
     for (size_t i = 0; i < cand.size(); i++) if (same_program(*cand[i], code)) { s = cand[i]; if (i) std::swap(cand[i], cand[i - 1]); if (rsx_capturing()) rsx_capture_memory(ea, s->info.size); return s; }
     // Memory that holds no program: the engine may still be writing it (then it is looked at again), or it has given it to something else.
-    FpInfo info; try { info = fp_scan(code, 1024 * 16, control); fp_check(code, info, control); } catch (NoProgram& e) {
-        u8 was[64]; memcpy(was, code, 64); const u64 t = GetTickCount64(); while (GetTickCount64() - t < 32 && !memcmp(was, code, 64)) Sleep(0); static u32 late, never; const bool changed = memcmp(was, code, 64) != 0; u32& n = changed ? late : never;
-        if (++n <= 20 || n % 1000 == 0) kz_log("gpu: no program at %08X (%s): %s, %u so far", ea, e.what(), changed ? "the engine wrote it late" : "nothing came within 32 ms", n);
-        l.key = ~0ull; l.p = nullptr; static int again; if (!changed || again >= 4) throw; Sleep(1); struct Again { Again() { again++; } ~Again() { again--; } } g; return fprog_get(ea, control); }
+    // The engine may write there at this very moment: everything below works on one copy, or what is kept is not what was checked.
+    static std::vector<u8> z, own; FpInfo info; u64 h = 0; FProg* spare = nullptr;
+    try {
+        info = fp_scan(code, 1024 * 16, control); own.assign(code, code + info.size); code = own.data(); info = fp_scan(code, (u32)own.size(), control); h = structure_hash(code, info, wide, z);
+        for (auto [a, b] = fmap.equal_range(h); a != b; ++a) { FProg* p = a->second; if (!p->known) spare = p; else if (same_program(*p, code)) { if (rsx_capturing()) rsx_capture_memory(ea, info.size); cand.push_back(p); return s = p; } }
+        if (!spare) fp_check(code, info, control, true);
+    } catch (NoProgram& e) { code = g_mem + ea;
+// It is looked at again for 2 ms at most. 32 ms were allowed until 29 December 2026, and a player's log showed that in none of 11 cases a program came: other data did, and each case was a frame of 25 to 59 ms.
+        static u64 until; static int again; const u64 now_ns = gcm_time_ns(); if (!again) until = now_ns + 2000000; u8 was[64]; memcpy(was, code, 64); bool changed = false; while (!(changed = memcmp(was, code, 64) != 0) && gcm_time_ns() < until) _mm_pause();
+        static u32 late, never; u32& n = changed ? late : never; if (++n <= 20 || n % 1000 == 0) kz_log("gpu: no program at %08X (%s): %s, %u so far", ea, e.what(), changed ? "something else is being written there" : "no other came within 2 ms", n);
+        l.key = ~0ull; l.p = nullptr; if (!changed || again >= 4) throw; for (const u64 t = gcm_time_ns() + 100000; gcm_time_ns() < t;) _mm_pause(); struct Again { Again() { again++; } ~Again() { again--; } } g; return fprog_get(ea, control); }
     if (rsx_capturing()) rsx_capture_memory(ea, info.size);
-    static std::vector<u8> z; u64 h = structure_hash(code, info, wide, z); FProg* spare = nullptr;
-    for (auto [a, b] = fmap.equal_range(h); a != b; ++a) { FProg* p = a->second; if (!p->known) spare = p; else if (same_program(*p, code)) { cand.push_back(p); return s = p; } }
     // Unknown programs (all of Killzone 3's: it has no list) are remembered as candidates too: found again by comparison, without scanning the microcode at every new address.
     if (spare) { cand.push_back(spare); return s = spare; }             // an unknown program keeps all constants in the buffer, so equal structure is enough
-    kz_log("gpu: fragment program at %08X (%u bytes, %zu constants) is not among the known ones (%s)", ea, info.size, info.consts.size(), where_now());
+    kz_log("gpu: fragment program at %08X (%u bytes, %zu constants) is not among the known ones (%s)%s", ea, info.size, info.consts.size(), where_now(), foresee_has(fprog_hash(code, info, wide)) ? ", the archive has it" : "");
     std::vector<u16> all = info.consts; s = fprog_add(code, std::move(info), std::move(all), wide, false, h); cand.push_back(s); return s;
 }
 // Killzone 3 grades a frame's colours in one draw over the whole picture: scene -> less colour by brightness -> a curve for red, green and blue each (three reads of one 64x64 table) -> a table of 8x8x8 colours,
@@ -219,6 +224,9 @@ static thread_local bool wanted_now; // the draw waits for it
 static std::mutex makers_mutex; static std::vector<HANDLE> makers;
 struct Hurry { Hurry() { set(THREAD_PRIORITY_HIGHEST); } ~Hurry() { set(THREAD_PRIORITY_BELOW_NORMAL); } static void set(int p) { std::lock_guard g(makers_mutex); for (HANDLE h : makers) SetThreadPriority(h, p); } };
 static void maker() { HANDLE h; if (DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &h, THREAD_SET_LIMITED_INFORMATION | THREAD_SET_INFORMATION, FALSE, 0)) { std::lock_guard g(makers_mutex); makers.push_back(h); } }
+// A program of the game that cannot be made into a pipeline stops the game with what is missing. One that is not in the game's archive (foresee_has) is most likely no program at all, memory the engine uses for
+// something else by now, which fp_check could not tell: its draws are left out and logged.
+static void cannot(const std::string& why, u64 fhash) { if (foresee_has(fhash)) kz_fatal(nullptr, "%s", why.c_str()); static std::atomic<u32> n; const u32 k = ++n; if (k <= 12 || k % 1000 == 0) kz_log("%s (not a program of the game's archive: its draws are left out, %u so far)", why.c_str(), k); }
 // A pipeline that cannot be made stops the game with what is missing, but only when a draw needs it. Its key is in the list of pipelines by then (pipeline_get writes it at once), and the
 // next start prepared it again and stopped before the menu, every time: one such stop and the game never started again. So the key is taken out of the list first, and a key of the
 // list that cannot be made is left out and logged.
@@ -229,7 +237,7 @@ static VkPipeline build(const PipeKey& k, Job* job = nullptr) {
     } catch (Unhandled& e) {
         key_forget(k); char b[400]; snprintf(b, sizeof b, "gpu: vertex program %016llX, fragment program %016llX: %s", (unsigned long long)v->hash, (unsigned long long)p->hash, e.what());
         if (job && job->listed && !wanted_now) { listed_failed++; job->why = b; kz_log("%s (a pipeline from an earlier run: left out)", b); return VK_NULL_HANDLE; }
-        kz_fatal(nullptr, "%s", b); }
+        if (job) job->why = b; cannot(b, p->hash); return VK_NULL_HANDLE; }
     Stages s; DrawState fx{}; memcpy(&fx.cull, k.fixed, sizeof k.fixed); static const VkPrimitiveTopology cls[] = { VK_PRIMITIVE_TOPOLOGY_POINT_LIST, VK_PRIMITIVE_TOPOLOGY_LINE_LIST, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST };
     s.ia.topology = vk.eds ? cls[k.topology_class] : (VkPrimitiveTopology)fx.topology;
     s.rs.depthClampEnable = k.depth_clamp; s.rs.polygonMode = (VkPolygonMode)k.polygon; s.rs.cullMode = fx.cull; s.rs.frontFace = (VkFrontFace)fx.front; s.rs.depthBiasEnable = VK_TRUE;
@@ -318,7 +326,7 @@ static VkPipeline join(const PipeKey& k) { // VK_NULL_HANDLE: not possible, make
 Joined pipelines_joined() { const u32 n = joined.exchange(0); return { n, joined_late.exchange(0), n ? joined_ns.exchange(0) / 1e6f / n : 0, joined_longest.exchange(0) / 1e6f, libs_left }; }
 static void run(Job* j) {
     static const int slow = [] { const char* e = getenv("KZ_SLOW_PIPELINES"); return e ? atoi(e) : 0; }(); if (slow && wanted_now) Sleep(slow); // tests: a driver that takes so many ms for a pipeline (AMD RX 6700 XT: 20 to 40, at times 600)
-    const u64 t0 = pipe_log ? gcm_time_ns() : 0; VkPipeline p = (wanted_now && !j->listed && !j->better) || halves_only ? join(j->key) : VK_NULL_HANDLE; const bool quick = p != VK_NULL_HANDLE; if (!quick) { const Flight f(flight ? whole_id(j->key) : 0); p = build(j->key, j); } j->pipe->p = p; /* what it replaces may still be drawn with: it stays */
+    const u64 t0 = pipe_log ? gcm_time_ns() : 0; VkPipeline p = (wanted_now && !j->listed && !j->better) || halves_only ? join(j->key) : VK_NULL_HANDLE; const bool quick = p != VK_NULL_HANDLE; if (!quick) { const Flight f(flight ? whole_id(j->key) : 0); p = build(j->key, j); } if (p) j->pipe->p = p; /* what it replaces may still be drawn with: it stays */
     if (pipe_log && !quick) { const u64 all = gcm_time_ns() - t0; spent_driver += driver_ns; spent_translate += all - driver_ns; if (wanted_now) kz_log("pipeline: %.1f ms, %.1f of them the driver, cpu %u", all / 1e6, driver_ns / 1e6, (u32)GetCurrentProcessorNumber()); }
     { std::lock_guard g(job_mutex); j->state = 2; if (j->why.empty()) j->pipe->ready.store(true, std::memory_order_release); } job_done.notify_all(); unsaved++; pending--;
     if (quick && !halves_only) { auto* b = new Job; b->key = j->key; b->pipe = j->pipe; b->better = true; pending++; { std::lock_guard g(job_mutex); background.push_front(b); } job_cv.notify_one(); }
@@ -381,11 +389,11 @@ Pipeline* pipeline_get(const PipeKey& k) {
     if (!refused.empty() && refused.count(whole_id(k))) { static u32 n; if (++n <= 12 || n % 10000 == 0) kz_log("gpu: a draw is left out (%u so far): its shaders stopped this graphics driver when they were prepared, vertex program %016llX, fragment program %016llX", n, (unsigned long long)vprog_by_id(k.vprog)->hash, (unsigned long long)fprog_by_id(k.fprog)->hash); return lp = nullptr; }
     lp = enqueue(k, true); { std::lock_guard g(key_mutex); if (const PipeKey p = for_list(k); !on_disk.count(p)) key_write(p); } return lp;
 }
-VkPipeline pipeline_wait(Pipeline* p) { // called by the recorder: the draw cannot be skipped
+VkPipeline pipeline_wait(Pipeline* p) { // called by the recorder. VK_NULL_HANDLE: it cannot be made, no program of the game (cannot): the draw is left out
     Slow slow("pipeline", 0);
     Job* j; { std::lock_guard g(job_mutex); j = jobs[p]; } LARGE_INTEGER f, s, e; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&s); int z = 0;
-    if (j->state == 2 && !j->why.empty()) kz_fatal(nullptr, "%s", j->why.c_str()); // prepared from the list, could not be made, and now a draw needs it
-    if (j->state.compare_exchange_strong(z, 1)) { wanted_now = true; run(j); wanted_now = false; } else { Hurry hurry; std::unique_lock g(job_mutex); job_done.wait(g, [&] { return j->state == 2; }); if (!j->why.empty()) kz_fatal(nullptr, "%s", j->why.c_str()); }
+    auto fails = [&] { cannot(j->why, fprog_by_id(j->key.fprog)->hash); return VK_NULL_HANDLE; }; if (j->state == 2 && !j->why.empty()) return fails(); // prepared from the list, could not be made, and now a draw needs it
+    if (j->state.compare_exchange_strong(z, 1)) { wanted_now = true; run(j); wanted_now = false; if (!j->why.empty()) return VK_NULL_HANDLE; } else { Hurry hurry; std::unique_lock g(job_mutex); job_done.wait(g, [&] { return j->state == 2; }); if (!j->why.empty()) { g.unlock(); return fails(); } }
     QueryPerformanceCounter(&e); stat_pipeline_stalls++; stat_pipeline_stall_us += (e.QuadPart - s.QuadPart) * 1000000 / f.QuadPart; return p->p;
 }
 void pipelines_for(u32 n, u32 resolve) {

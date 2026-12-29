@@ -333,6 +333,12 @@ candidates +0x48 0x619A28, +0x5C 0x6196F8).
 - Camera record (table F46B98): +68 zoom, +70 angle of the world, +74 of weapon and arms. The soldier's: his data (+E4) +AC, 80 and 60 degrees. Each sight (F76AD0, +C) has its own, 80 and 20 to 60 with a zoom of 1.2 to 3.5.
 - Camera at work: +1C table F468F8, +E4 its record, +164 its angle. It takes the record's values only while it begins: 35FE98(camera, t) mixes the record before (+154) and its own. Hooked: cameras are kept there and follow the player's
   angle once a tick, if theirs came from the record. (A path from the soldier to his camera worked in some levels only; 5A72D0, 5C5C38 and 5C5D78 look alike but are other cameras.)
+- **Every camera of the first person follows (29 Dec 2026, K3XPC's issue 4).** What the soldier does has records of its own, of the same class: in cover (HumanoidCoverStateResource +C4), a brutal melee (CloseCombatComponentResource +34), at a
+  mounted gun (+164), a heavy gun in the hands (the weapon's), reloading (+20C), ammo boxes, valves and doors (PlayAnimationObject +AC), dying (F47220). Until then only the soldier's own and the sights were changed, and the view jumped to 80 and back.
+  `camera_met` changes a record just before its camera begins (35FE98), so nothing has to be listed. Left alone: films (F34BC0), flyovers (F476F8), vehicles seen from outside.
+- Where a record has the same angle for world and arms (80 and 80: ammo box, valve, melee) the arms take the world's new angle, or the hands would miss what they touch. A "sight" that enlarges 1.05 times or less counts as the bare eye (FOV, not AIMING FOV).
+- Tests: `build/nearcover.sh`, `tools/kz3/gocover.py` (walks to a place for cover, which level designers set by hand: `covers.py`), `goplace.py` + `things.py` (ammo box 2-3, gun 2-4: tap Q to grab it, holding Q is the weapon list), `chase.py` with
+  `build/botchase.sh` (brutal melee in BOTZONE), `build/camlive.py`. KZ_KBM_LOG=1 logs every camera and its record. The page's rows: 10, 11, 12 are the FOVs (`gfx/10/20`).
 - The numbers stand for 80, 60 and 70 as in K2XPC; sights that show less than 40 degrees stay. Test: `build/fovset.sh RUN NAME`; `tools/kz3/cams.py` lists the records.
 
 ## Vibration (22 Dec 2026)

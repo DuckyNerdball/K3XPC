@@ -691,4 +691,23 @@ over the next group. Not the new translation of the sound programs (56,000 alter
 - Checked: four games in Evacuation Orders for 45 s each, one with every job in spare memory (385), one with the worst case; rsx 603, SPURS 16,380,331, text 328, pad, audio, scalar: 0 wrong. 1.0.1 unpacked over an installed 1.0.0: the launcher builds the
   game code again by itself, userdata stays, a BOTZONE match at 1440p: 236 fps as before.
 - Test helpers: `KZ_MIXER_TEST/LATE/ARM`, `KZ_FATAL_MEM=FILE,FROM,TO,..` (guest memory at a failure), `build/startcrash.sh`, `build/latetest.sh`, `build/rings.py`, `build/upgrade.py`.
-- Not tried: a real ROG Ally with this build. Before: `build/snapshots/src_before_brb`, `play_before_brb`, `before_1.0.1`.
+- Confirmed by the user on the ROG Ally: no crashes any more. Before: `build/snapshots/src_before_brb`, `play_before_brb`, `before_1.0.1`.
+- **Published** as the release "K3XPC 1.0.1 Hotfix" (v1.0.1) the same night. The released 1.0.0 offers UPDATE TO 1.0.1 and updates itself from the real release: 6 of 328 files new, userdata kept, starts as 1.0.1.
+
+## Issue 3: a BOTZONE match stopped by the renderer (28 December 2026, night; released in 1.0.2)
+https://github.com/dodoflump/K3XPC/issues/3, version 1.0.1, RTX 5070, after 553,000 frames: "fragment program: operand limit 6 at quad 0". Our bug: a draw named memory the engine already used for something else, and our check took it for a program. docs/RENDERER.md, "Memory that holds no
+fragment program".
+- Fixed: such a draw is left out, whatever the memory looks like (`fprog_get`, `fp_check(.., whole)`, `cannot`, `foresee_has`). Only a program of the game's own archive that we cannot make still stops the game. The renderer waited 32 ms each time, which was a visible hitch and never helped; 2 ms at most now.
+- The old code stops at the new test "no program drawn" with the player's very words, the new one passes. rsx_tests 611, text 328, pad, audio: 0 wrong; all 3,882 fragment programs of the archive pass the stricter check (`KZ_AHEAD_WHOLE=1`).
+- **Not fixed: why the engine does that.** What is left of it: one object missing for one frame, some eleven times in an hour of play.
+- **Unexplained, once in about 17 starts:** a test game crashed inside NVIDIA's shader compiler (nvgpucomp64.dll, C0000005, thread "gpu pipelines") while four games prepared all 30,505 halves at once on the i7-13700KF. The other three made the same halves without a fault, so it is not one of our shaders by itself. Memory running out or the
+  processor are possible; neither is shown.
+- SPURS 0 failed. Four games at once for 100 s with the final build: one real case came up (The Reckoning or its neighbours, put 13008 again), left out, no stop. In `play/` since that night, together with its k2xpc_game.dll (before: `build/snapshots/play_before_issue3`).
+- Test helpers: `KZ_QUEUE_BEHIND=MS`, `KZ_AHEAD_WHOLE=1`, `build/progstress.sh`, `build/earlyab.sh`, `build/botmove.sh`. Before: `build/snapshots/src_before_issue3` (gpu folder only).
+
+## Issue 4: the field of view jumped back in cover, melee, with heavy guns and at ammo boxes (29 December 2026; released in 1.0.2)
+- Cause: these have camera records of their own, which kept 80 degrees. Now every first person camera gets the player's angle when it begins (kz3_input.cpp, `camera_met`; docs/INPUT_KZ3.md, "Field of view").
+- Seen in play at 110, old and new build side by side: cover with the knife and aiming (9-1), ammo box (2-3), heavy gun carried (2-4). New build only: gun on its mount (2-4), HAMR's gun (3-1), dying (5-3), brutal melee (two BOTZONE matches).
+- Standard settings: every record 80 and 60 as before. Changed while in cover: 80, 100, 110 and back to exactly 80. Pad, text and audio tests pass.
+- Not tried: valves, doors and charges at a wide view, the exoskeleton, split screen.
+- Installed in play/ (before: build/snapshots/play_before_issue4). Goes into 1.0.2 with issue 3.

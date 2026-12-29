@@ -228,32 +228,43 @@ static bool aims(PPUContext& ctx, u8* base, u32 who) { u32 weapon = 0, hip = 1; 
 // The angles of view the player chose (PC SETTINGS, GRAPHICS), as K2XPC has them. They are part of the game's data: a camera of the first person (table F46B98) has {+68 zoom, +70 the horizontal angle of the
 // world, +74 the one of weapon and arms}. The soldier has one (his data +AC: 80 and 60 degrees) and so has each of a weapon's sights (table F76AD0, +C), with a zoom of its own; the first of a weapon's
 // sights is none. Changed there, the engine itself goes from one to the other. The player's numbers stand for 80, 60 and, for what is seen while aiming, 70; every camera changes in proportion to what it had,
-// and telescopic sights, which show less than 40 degrees, stay as they are. Cameras of films, vehicles and mounted guns are other records and are left alone.
-constexpr u32 CAMERA = 0xF46B98, SIGHTS = 0xF76AD0;
+// and telescopic sights, which show less than 40 degrees, stay as they are. Cameras of films and of vehicles seen from outside are of other kinds and are left alone.
+// Others of the first person belong to what the soldier does: in cover (the cover's data +C4), a knife attack (+34), at a gun (+164), reloading (a weapon's +20C), at an ammo box, a valve or a door (+AC), dying. Until 29 December 2026 those kept 80 degrees, and
+// the view jumped there and back (K3XPC's issue 4). They are met when they begin (camera_met).
+constexpr u32 CAMERA = 0xF46B98, DEATH = 0xF47220, SIGHTS = 0xF76AD0; static bool a_record(u32 t) { return t == CAMERA || t == DEATH; } // the first person's (FirstPersonCameraEntityResource) and the one that goes on when the player dies
 static bool mapped(u32 a) { return mem_ok(a) && guest_mapped(a); }
 struct Cam { float world, arms, put_world, put_arms; bool aims; std::set<float> given; }; static std::map<u32, Cam> cams; static std::recursive_mutex cams_m; // given: every angle of the world it had
 // A camera at work {+1C table F468F8, +E4 its record, +164 the angle of the world} takes the angle from its record only while it begins (35FE98: so much of the record before, so much of its own). Those that began are kept here, and one whose angle came from a
 // record of the player's follows it; an angle that the engine changes itself (a film, a fade between two cameras) is another number and stays.
 static std::set<u32> at_work;
-static bool camera_is(u32 cam) { return mapped(cam) && mapped(cam + 0x164) && ld32(P(cam + 0x1C)) == 0xF468F8; }
+static bool camera_is(u32 cam) { return mapped(cam) && mapped(cam + 0x164) && (ld32(P(cam + 0x1C)) == 0xF468F8 || ld32(P(cam + 0x1C)) == 0xF475DC); }
+static constexpr float HALF_DEGREE = 3.14159265f / 360;
+static bool cam_ok(u32 c) { if (!mapped(c) || !mapped(c + 0x74) || !a_record(ld32(P(c)))) return false; const float w = ldf(c + 0x70), a = ldf(c + 0x74); return w > 5 && w < 170 && a > 5 && a < 170; }
+static void cam_add(u32 c) { if (!cam_ok(c)) return; const bool aims = ldf(c + 0x68) > 1.05f; /* a sight that enlarges nothing (heavy weapons) shows what the bare eye shows */ const float w = ldf(c + 0x70), a = ldf(c + 0x74); if (auto i = cams.find(c); i != cams.end() && i->second.put_world == w && i->second.put_arms == a) { i->second.aims |= aims; return; } cams[c] = { w, a, w, a, aims, { w } }; if (logs()) kz_log("camera %08X%s: zoom %.2f, world %.2f, weapon %.2f", c, aims ? " (sights)" : "", ldf(c + 0x68), w, a); }
+static void cam_put(u32 c, Cam& m, const PortSettings& p) {
+    constexpr float k = HALF_DEGREE; const auto scale = [](float a, int chosen, float normal) { return (float)chosen == normal ? a : atanf(tanf(a * k) * tanf(chosen * k) / tanf(normal * k)) / k; };
+    const float zoom = std::max(ldf(c + 0x68), .1f), shown = atanf(tanf(m.world * k) / zoom) / k; const bool scope = m.aims && shown < 40;
+    m.put_world = scope ? m.world : m.aims ? scale(m.world, p.aim_fov, 70) : scale(m.world, p.fov, 80); m.put_arms = scope ? m.arms : !m.aims && m.arms == m.world ? m.put_world /* both alike: the hands touch something of the world, an ammo box, a valve, an enemy, and have to stay on it */ : scale(m.arms, p.weapon_fov, 60); if (ldf(c + 0x70) != m.put_world || ldf(c + 0x74) != m.put_arms) { stf(c + 0x70, m.put_world); stf(c + 0x74, m.put_arms); m.given.insert(m.put_world); }
+}
+static void camera_met(u32 cam) { // a camera of the first person is about to begin: its record gets the player's angle now, so that the engine goes over to that. One that enlarges is a sight
+    if (!camera_is(cam)) return; const u32 c = ld32(P(cam + 0xE4)); if (!cam_ok(c)) return; cam_add(c); if (const auto i = cams.find(c); i != cams.end()) cam_put(c, i->second, port_settings()); }
 static void camera_follow(u32 cam) { const auto i = cams.find(ld32(P(cam + 0xE4))); if (i == cams.end()) return; if (const float a = ldf(cam + 0x164); a != i->second.put_world && i->second.given.count(a)) stf(cam + 0x164, i->second.put_world); }
 HOOK(0035FE98) {
-    const u32 cam = (u32)ctx.r[3]; orig_0035FE98(ctx, base); if (!camera_is(cam)) { if (logs()) kz_log("camera at %08X began, another kind", cam); return; }
+    const u32 cam = (u32)ctx.r[3]; { std::lock_guard g(cams_m); camera_met(cam); }
+    if (logs() && mapped(cam)) { const u32 rec = ld32(P(cam + 0xE4)), old = ld32(P(cam + 0x154)); static std::map<u32, u32> last; if (last[cam] != rec) { last[cam] = rec; kz_log("camera %08X (table %08X) takes record %08X (table %08X): %szoom %.2f world %.2f arms %.2f, before %08X, %.2f, from %X", cam, ld32(P(cam + 0x1C)), rec, ld32(P(rec)), camera_is(cam) && cams.count(rec) ? "" : "(left alone) ", ldf(rec + 0x68), ldf(rec + 0x70), ldf(rec + 0x74), old, ctx.f[1].d, (u32)ctx.lr); } }
+    orig_0035FE98(ctx, base); if (!camera_is(cam)) { if (logs()) kz_log("camera at %08X began, another kind", cam); return; }
     std::lock_guard g(cams_m); if (at_work.insert(cam).second && logs()) kz_log("camera at %08X began: record %08X, world %.2f", cam, ld32(P(cam + 0xE4)), ldf(cam + 0x164)); camera_follow(cam);
 }
 static void camera_angles(PPUContext& ctx, u8* base, u32 who) {
     std::lock_guard cams_g(cams_m); // recursive: the engine is asked things below
-    constexpr float k = 3.14159265f / 360; const auto scale = [](float a, int chosen, float normal) { return (float)chosen == normal ? a : atanf(tanf(a * k) * tanf(chosen * k) / tanf(normal * k)) / k; };
-    const auto add = [&](u32 c, bool aims) { if (!mapped(c) || ld32(P(c)) != CAMERA) return; const float w = ldf(c + 0x70), a = ldf(c + 0x74); if (!(w > 5 && w < 170 && a > 5 && a < 170)) return; auto i = cams.find(c); if (i != cams.end() && i->second.put_world == w && i->second.put_arms == a) return; cams[c] = { w, a, w, a, aims, { w } }; if (logs()) kz_log("camera %08X%s: zoom %.2f, world %.2f, weapon %.2f", c, aims ? " (sights)" : "", ldf(c + 0x68), w, a); };
-    const u32 data = ld32(P(who + 0xE4)), own = mapped(data) ? ld32(P(data + 0xAC)) : 0; add(own, false);
+    const u32 data = ld32(P(who + 0xE4)), own = mapped(data) ? ld32(P(data + 0xAC)) : 0; cam_add(own);
     static u32 was; u32 weapon = 0; if (!guest_ask(ctx, base, 0x61F8F8, weapon, who) || !mapped(weapon)) weapon = 0;
     if (weapon && weapon != was) { const u32 table = ld32(P(weapon)), d = mapped(table) ? ld32(P(table + 0x378)) : 0; u32 list = 0; // which sights are in use is asked at +378 of a weapon's table; the function there takes them from this list {count, sights}
-        if (mapped(d) && ld32(P(d)) == 0x6CD580 && guest_ask(ctx, base, 0x6C97D4, list, weapon) && mapped(list)) { const u32 n = ld32(P(list)), items = ld32(P(list + 4)); if (n <= 8 && mapped(items)) for (u32 i = 1; i < n; i++) if (const u32 z = ld32(P(items + i * 4)); mapped(z) && ld32(P(z)) == SIGHTS) add(ld32(P(z + 0xC)), true); } }
+        if (mapped(d) && ld32(P(d)) == 0x6CD580 && guest_ask(ctx, base, 0x6C97D4, list, weapon) && mapped(list)) { const u32 n = ld32(P(list)), items = ld32(P(list + 4)); if (n <= 8 && mapped(items)) for (u32 i = 1; i < n; i++) if (const u32 z = ld32(P(items + i * 4)); mapped(z) && ld32(P(z)) == SIGHTS) cam_add(ld32(P(z + 0xC))); } }
     was = weapon;
     const PortSettings p = port_settings(); for (auto i = cams.begin(); i != cams.end();) {
-        const u32 c = i->first; Cam& m = i->second; if (!mapped(c) || ld32(P(c)) != CAMERA || ldf(c + 0x70) != m.put_world || ldf(c + 0x74) != m.put_arms) { i = cams.erase(i); was = 0; continue; } // another level
-        const float zoom = std::max(ldf(c + 0x68), .1f), shown = atanf(tanf(m.world * k) / zoom) / k; const bool scope = m.aims && shown < 40; 
-        m.put_world = scope ? m.world : m.aims ? scale(m.world, p.aim_fov, 70) : scale(m.world, p.fov, 80); m.put_arms = scope ? m.arms : scale(m.arms, p.weapon_fov, 60); if (ldf(c + 0x70) != m.put_world || ldf(c + 0x74) != m.put_arms) { stf(c + 0x70, m.put_world); stf(c + 0x74, m.put_arms); m.given.insert(m.put_world); } ++i;
+        const u32 c = i->first; Cam& m = i->second; if (!mapped(c) || !a_record(ld32(P(c))) || ldf(c + 0x70) != m.put_world || ldf(c + 0x74) != m.put_arms) { i = cams.erase(i); was = 0; continue; } // another level
+        cam_put(c, m, p); ++i;
     }
     for (auto i = at_work.begin(); i != at_work.end();) if (camera_is(*i)) camera_follow(*i++); else i = at_work.erase(i);
 }

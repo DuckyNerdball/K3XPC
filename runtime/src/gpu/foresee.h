@@ -15,6 +15,7 @@ struct Drawn { PipeKey k; u64 vhash, fhash; };                         // a pipe
 std::vector<Drawn> pipelines_drawn();                                  // the lists read at the start and what was drawn since
 struct Joined { u32 count, late; float ms, longest; u32 left; }; Joined pipelines_joined(); // since the last question: joined at a draw, how many of them lacked a half; halves still to be made
 // ---- foresee.cpp
+bool foresee_has(u64 fhash);                                           // FProg::hash of a program in the game's archive; false also as long as the archive has not been read
 using Sources = std::vector<std::pair<int, std::filesystem::path>>; // the archives that hold programs: {0, the game's data_ps3.psarc}, then {n, map pack n} for each the player has
 void foresee_start(const std::string& gpu_dir, const Sources& archives, std::vector<Drawn> lists); // returns at once
 bool foresee_read(const std::string& gpu_dir, const Sources& archives, u32 threads);             // only collects the programs (programs_ahead.bin), with so many threads; what is there already stays

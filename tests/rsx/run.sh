@@ -12,7 +12,7 @@ if [ "$what" = scenes ] || [ "$what" = all ]; then
   "$t" scenes || bad=1
   for v in KZ_NO_EDS=1 KZ_D32=1 KZ_NO_CONDITIONAL=1; do echo "-- $v"; env $v "$t" scenes | tail -1; env $v "$t" scenes > /dev/null || bad=1; done
   echo "-- unsupported input must stop the program"
-  for d in method class window-offset format opcode surface; do "$t" die $d > /dev/null 2>&1; [ $? -eq 3 ] || { echo "'$d' was accepted"; bad=1; }; done
+  for d in method class window-offset format surface; do "$t" die $d > /dev/null 2>&1; [ $? -eq 3 ] || { echo "'$d' was accepted"; bad=1; }; done
 fi
 if [ "$what" = programs ] || [ "$what" = all ]; then "$t" programs || bad=1; fi
 if [ "$what" = bench ] || [ "$what" = all ]; then "$t" bench || bad=1; fi
