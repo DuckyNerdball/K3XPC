@@ -10,7 +10,7 @@ The whole campaign has been played through on K3XPC, from the first mission to t
 
 > The download contains nothing of the game: no code, no data, no pictures, no sound. You need your own copy of Killzone 3 and its update. K3XPC never decrypts anything.
 
-**[Download K3XPC 1.0.5](../../releases/latest)** · **[How to set it up (video)](https://youtu.be/4P264OBBNas)** · **[Showcase (video)](https://youtu.be/_-nyrqvrreQ)**
+**[Download K3XPC 1.0.6](../../releases/latest)** · **[How to set it up (video)](https://youtu.be/4P264OBBNas)** · **[Showcase (video)](https://youtu.be/_-nyrqvrreQ)**
 
 ## Screenshots
 
@@ -78,7 +78,7 @@ Graphics, display and controls are in PC SETTINGS, in the main menu and the paus
 - **Shadow quality**: 1024 (the original), 2048, 3072 or 4096, or automatic.
 - **Level of detail slider**: 50 % to 300 % of the original draw distance.
 - **Post process resolution**: from the original up to 4K.
-- **Field of view**: separate sliders for the world, your weapon and aiming. A very wide view can cause visual glitches.
+- **Field of view**: separate sliders for the world, your weapon and aiming.
 - **A switch for each effect**: motion blur, depth of field, bloom, lens reflections, film grain, color grading, vignette and anti-aliasing.
 
 **Display**

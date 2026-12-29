@@ -385,9 +385,13 @@ static struct { u64 time = 0; float a = -1; double yaw = 0, pitch = 0; bool on =
 // The moment for which a frame takes the mouse. Not when it happens to get here: in the frames in which the game's own step runs (30 a second) that is some 4 ms later than in the others, and at 120 fps an even turn of the mouse came out as steps of
 // 160, 60, 80 and 100 %, 30 times a second. So the frames' moments are as far apart as the frames are, and lie where the early ones get here. UNCAPPED has no beat: then it is now.
 // Since 27 Dec 2026 every frame knows the time it shows, evenly spaced also below the limit and UNCAPPED (pacing.cpp): the moment is that time, put where the early frames get here. What follows is for when nobody keeps it.
-static u64 moment_used; static u64 frame_moment() {
+void pace_note(u32 what, u64 value); // pacing.cpp
+void timeline(const char* what, u32 a = 0, u32 b = 0); // gcm.cpp
+u64 gcm_mouse_wait(bool mouse); // gcm.cpp: waits until just before the frame has to be ready
+static u64 moment_used; static u64 frame_moment(bool mouse) {
+    static u64 given; if (const u64 w = gcm_mouse_wait(mouse)) return given = std::max(given, std::min(w, gcm_time_ns()));
     if (static const bool even = [] { const char* e = getenv("KZ_PACING"); return !e || *e == '1'; }(); even) if (const u64 w = pace_world()) {
-        static u64 last, given; static double room; const u64 at = gcm_time_ns(); if (w == last) return std::min(given, at); const double r = (double)(s64)(at - w); if (!last || w - last > 100000000 || std::fabs(r - room) > 20e6) room = r; else room += (r - room) * (r < room ? .2 : .001);
+        static u64 last; static double room; const u64 at = gcm_time_ns(); if (w == last) return std::min(given, at); const double r = (double)(s64)(at - w); if (!last || w - last > 100000000 || std::fabs(r - room) > 20e6) room = r; else room += (r - room) * (r < room ? .2 : .001);
         last = w; return given = std::max(given, std::min((u64)((s64)w + (s64)room), at)); }
     const u64 now = gcm_time_ns(), blank = gcm_blank_ns(); static u64 at, was; static const bool off = [] { const char* e = getenv("KZ_MOUSE_EVEN"); return e && *e == '0'; }(); if (off || !blank || blank != was || !at || now + 20000000 < at || now > at + 100000000) { was = blank; return at = now; }
     if (now < at + blank * 6 / 10) return std::min(at, now); // asked again in the same frame
@@ -396,7 +400,7 @@ static u64 moment_used; static u64 frame_moment() {
 static bool late_turn(u32 who, float blend, double& yaw, double& pitch) {
     auto& l = late; auto& t = turn_now; const float a = std::min(std::max(blend, 0.f), 1.f);
     if (t.used.count(who) || t.a != a || t.time != l.ticks) {
-        t.used.clear(); t.yaw = t.pitch = 0; t.a = a; t.time = l.ticks; double mx, my; mouse_at(moment_used = frame_moment(), mx, my); t.on = l.on && now_ms() - l.time <= 200 && game_listens() && !tab_open;
+        t.used.clear(); t.yaw = t.pitch = 0; t.a = a; t.time = l.ticks; double mx, my; t.on = l.on && now_ms() - l.time <= 200 && game_listens() && !tab_open; mouse_at(moment_used = frame_moment(t.on), mx, my); pace_note(12, moment_used); timeline("mouse read");
         if (t.on) { t.yaw = l.yaw[1] + (mx - l.mx) * l.kx - (l.yaw[0] + (l.yaw[1] - l.yaw[0]) * a); double more = (my - l.my) * l.ky; if (l.lo < l.hi) more = std::min(std::max(l.at + more, l.lo), l.hi) - l.at; t.pitch = l.pitch[1] + more - (l.pitch[0] + (l.pitch[1] - l.pitch[0]) * a); }
     }
     t.used.insert(who); yaw = t.yaw; pitch = t.pitch; return t.on;

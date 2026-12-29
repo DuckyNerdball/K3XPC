@@ -294,16 +294,18 @@ static struct { u32 image = ~0u; VkSemaphore ready; } early_image;
 // The queue may be used by one thread at a time (queue_lock), and the swapchain is the shower's. Whoever takes the swapchain away lets the shower finish first (show_all).
 static std::mutex queue_lock, show_lock; static std::condition_variable show_cv; struct ToShow { u32 image; u64 world; Batch* b; }; static std::deque<ToShow> to_show; static bool show_busy, show_quit; static std::thread shower; static std::atomic<int> show_result{ 0 };
 // It also asks for the images, one ahead: with a limit the display gives one back at a refresh, and the recorder, which asked itself, stood still for 0.4 ms in every frame (2 % of the frames).
-struct Free { u32 image; VkSemaphore ready; }; static std::deque<Free> free_images; static bool fetch = false;
+// Until 29 Dec 2026 the GPU itself waited (a semaphore) for the display to give the image back. When that never came, every later picture waited behind it, and with them the jobs that need the GPU's results: the game stood
+// still and ended after 10 s (issue 24). Now the display answers to a fence, only this thread waits for it, and the recorder gets an image once it is really free. One that does not come within 2 s: a new swapchain.
+struct Free { u32 image; VkFence came; u64 asked; }; static std::deque<Free> free_images, asked_images; static std::vector<VkFence> spare_fences; static bool fetch = false; // under show_lock
 static void shower_main(); static void show_all() { std::unique_lock g(show_lock); fetch = false; show_cv.notify_all(); show_cv.wait(g, [] { return to_show.empty() && !show_busy; }); }
 static VkResult next_image(u64 patience, VkSemaphore* ready, u32* image) {
     if (!pace_on()) { *ready = sem_acquire[acquire_at++ % (BATCHES + 1)]; return vkAcquireNextImageKHR(vk.dev, swap, patience, *ready, VK_NULL_HANDLE, image); }
     std::unique_lock g(show_lock); show_cv.wait_for(g, std::chrono::nanoseconds(patience), [] { return !free_images.empty() || show_result; });
-    if (const int r = free_images.empty() ? show_result.exchange(0) : 0) return (VkResult)r; if (free_images.empty()) return VK_TIMEOUT; *ready = free_images.front().ready; *image = free_images.front().image; free_images.pop_front(); g.unlock(); show_cv.notify_all(); return VK_SUCCESS;
+    if (const int r = free_images.empty() ? show_result.exchange(0) : 0) return (VkResult)r; if (free_images.empty()) return VK_TIMEOUT; *ready = VK_NULL_HANDLE; *image = free_images.front().image; spare_fences.push_back(free_images.front().came); free_images.pop_front(); g.unlock(); show_cv.notify_all(); return VK_SUCCESS;
 }
 static void early_drop() { // the images are about to go. The display may still signal the semaphore, so it is given up, not used again
     VkSemaphoreCreateInfo si{ VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO }; auto give_up = [&](VkSemaphore s) { for (auto& x : sem_acquire) if (x == s) VKC(vkCreateSemaphore(vk.dev, &si, nullptr, &x)); };
-    { std::lock_guard g(show_lock); for (auto& f : free_images) give_up(f.ready); free_images.clear(); } if (early_image.image != ~0u) { early_image.image = ~0u; give_up(early_image.ready); }
+    { std::lock_guard g(show_lock); for (auto& f : free_images) spare_fences.push_back(f.came); free_images.clear(); asked_images.clear(); } /* fences still asked with are given up too */ if (early_image.image != ~0u) { early_image.image = ~0u; give_up(early_image.ready); }
 }
 static void early_acquire() {
     static const bool on = [] { const char* e = getenv("KZ_ACQUIRE_EARLY"); return !e || *e != '0'; }(); if (!on || !present_free || !swap || early_image.image != ~0u) return;
@@ -435,12 +437,21 @@ static void shower_main() {
     for (;;) {
         auto wanted = [] { return fetch && free_images.empty(); }; // two ahead, or more images, gained nothing
         ToShow s; bool ask = false; { std::unique_lock g(show_lock); show_busy = false; show_cv.notify_all(); show_cv.wait(g, [&] { return show_quit || !to_show.empty() || wanted(); }); if (to_show.empty() && show_quit) return; show_busy = true; if (to_show.empty()) ask = true; else { s = to_show.front(); to_show.pop_front(); } }
-        if (ask) { const VkSemaphore x = sem_acquire[acquire_at % (BATCHES + 1)]; u32 image = ~0u; const VkResult r = vkAcquireNextImageKHR(vk.dev, swap, 0, x, VK_NULL_HANDLE, &image);
-            if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) { acquire_at++; std::lock_guard g(show_lock); free_images.push_back({ image, x }); }
-            else if (r == VK_TIMEOUT || r == VK_NOT_READY) { LARGE_INTEGER t; t.QuadPart = -1500; if (timer && SetWaitableTimer(timer, &t, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(timer, INFINITE); else Sleep(1); } // 0.15 ms
+        if (ask) {
+            auto nap = [&] { LARGE_INTEGER t; t.QuadPart = -1500; if (timer && SetWaitableTimer(timer, &t, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(timer, INFINITE); else Sleep(1); }; // 0.15 ms
+            Free f{ ~0u, VK_NULL_HANDLE, 0 }; { std::lock_guard g(show_lock); if (!asked_images.empty()) f = asked_images.front(); else if (!spare_fences.empty()) { f.came = spare_fences.back(); spare_fences.pop_back(); } }
+            if (f.asked) { // asked for: is it free yet?
+                static const u64 stuck = [] { const char* e = getenv("KZ_ACQUIRE_STUCK"); return e ? strtoull(e, nullptr, 10) : ~0ull; }(); static u64 asked_n = 0, asked_last = 0; if (f.asked != asked_last) { asked_last = f.asked; asked_n++; } // tests: the display never gives this one back
+                const VkResult r = asked_n == stuck ? VK_NOT_READY : vkGetFenceStatus(vk.dev, f.came); if (r == VK_SUCCESS) { std::lock_guard g(show_lock); asked_images.pop_front(); free_images.push_back(f); continue; } if (r < 0) VKC(r);
+                if (gcm_time_ns() - f.asked > 2000000000ull) { static u32 n; if (++n <= 20 || n % 100 == 0) kz_log("display: it did not give an image back within 2 s (%u, window %s): a new swapchain", n, GetForegroundWindow() == window ? "in front" : "not in front"); std::lock_guard g(show_lock); fetch = false; show_result = VK_ERROR_OUT_OF_DATE_KHR; continue; }
+                nap(); continue; }
+            if (!f.came) { VkFenceCreateInfo fi{ VK_STRUCTURE_TYPE_FENCE_CREATE_INFO }; VKC(vkCreateFence(vk.dev, &fi, nullptr, &f.came)); } else VKC(vkResetFences(vk.dev, 1, &f.came));
+            const VkResult r = vkAcquireNextImageKHR(vk.dev, swap, 0, VK_NULL_HANDLE, f.came, &f.image); f.asked = gcm_time_ns();
+            { std::lock_guard g(show_lock); if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) { asked_images.push_back(f); continue; } spare_fences.push_back(f.came); }
+            if (r == VK_TIMEOUT || r == VK_NOT_READY) nap();
             else { if (r != VK_ERROR_OUT_OF_DATE_KHR && r != VK_ERROR_SURFACE_LOST_KHR && r != VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT) VKC(r); std::lock_guard g(show_lock); fetch = false; show_result = r; } // the recorder makes a new swapchain
             continue; }
-        for (u32 n = 1;; n++) { const VkResult r = vkWaitForFences(vk.dev, 1, &s.b->fence, VK_TRUE, 1000000000ull); if (r == VK_SUCCESS) break; if (r < 0) VKC(r); if (n == 10) kz_fatal(nullptr, "vulkan: the GPU did not finish a picture in 10 s"); }
+        for (u32 n = 1;; n++) { const VkResult r = vkWaitForFences(vk.dev, 1, &s.b->fence, VK_TRUE, 1000000000ull); if (r == VK_SUCCESS) break; if (r < 0) VKC(r); if (n == 3) kz_log("gpu: a picture is not done after 3 s: batch %llu, %u passes, %u draws, window %s", (unsigned long long)s.b->id, (u32)s.b->passes.size(), (u32)s.b->draws.size(), GetForegroundWindow() == window ? "in front" : "not in front"); if (n == 10) kz_fatal(nullptr, "vulkan: the GPU did not finish a picture in 10 s"); }
         s.b->shown = true; s.b->shown.notify_all(); // its fence may be used again
         const u64 ready = gcm_time_ns(), due = pace_due(s.world, ready); pace_note(4, s.world);
         for (u64 now; (now = gcm_time_ns()) < due;) { const u64 left = due - now; if (left > spin + 100000 && timer) { LARGE_INTEGER t; t.QuadPart = -(LONGLONG)((left - spin) / 100); if (SetWaitableTimer(timer, &t, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(timer, INFINITE); } else _mm_pause(); }
@@ -543,7 +554,7 @@ static void record(Batch& b) {
         if (screen_shot()) shot_copy(cb, t);
     }
     vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, b.times, 1); VKC(vkEndCommandBuffer(cb)); static const VkPipelineStageFlags at = VK_PIPELINE_STAGE_TRANSFER_BIT;
-    if (image != ~0u) { si.waitSemaphoreCount = si.signalSemaphoreCount = 1; si.pWaitSemaphores = &acquire; si.pWaitDstStageMask = &at; si.pSignalSemaphores = &sem_render[image]; }
+    if (image != ~0u) { si.waitSemaphoreCount = acquire ? 1 : 0; si.signalSemaphoreCount = 1; si.pWaitSemaphores = &acquire; si.pWaitDstStageMask = &at; si.pSignalSemaphores = &sem_render[image]; }
     VKC(vkResetFences(vk.dev, 1, &b.fence)); { Slow t("queue submit", 0); const u64 t0 = gcm_time_ns(); std::lock_guard g(queue_lock); pace_note(7, gcm_time_ns() - t0); VKC(vkQueueSubmit(vk.queue, 1, &si, b.fence)); } if (screen_shot()) shot_write(b.present);
     if (static const bool log = getenv("KZ_PRESENT_LOG") != nullptr; log && image != ~0u) { LARGE_INTEGER q; QueryPerformanceCounter(&q); kz_log("present %lld", q.QuadPart); } // pacing measurements
     if (image != ~0u && !pace_on()) show(image);

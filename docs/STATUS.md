@@ -743,3 +743,28 @@ other, `build/twosec.sh`); the gun is now read in its own update (hook 5F6BB4). 
 - `kShaderTranslator` 1 -> 2: the launcher has the shaders prepared again, once.
 - BRIGHTNESS (OPTIONS > DISPLAY) reached `cellVideoOutSetGamma`, but nothing used the value. Now the finished picture is raised to that power (`with_brightness`, state.cpp; 0.80 brightest, 1.20 darkest); at 1.00 nothing is done. Checked in the menu, in the level and after a restart (the game sends the saved value at its start).
 - Test tools: `KZ_DRAW_LOG_FP` writes the vertex program, its constants and the first vertices too, `KZ_DRAW_LOG_TEX=DIR` textures, `KZ_SHOT_ALPHA=1` the alpha as grey, `KZ_GAMMA`; `build/drawfind.py` (which draws change a pixel), `build/drive.sh` (steers a running test game).
+
+**K3XPC 1.0.5 is public since 29 December 2026** (commit a73ea4f): issues 15, 16 and 17. Checked with the shipped package: missing, encrypted and damaged added data; 1.0.4 with three map packs updated to 1.0.5, the next start has PLAY; the first level. The posters themselves were seen in the development build.
+
+## Issue 22, second half: the film's music goes on at the title screen (29 December 2026, fixed, released in 1.0.6)
+- Our bug. LOGO.GUM starts Menu_Music_1, which is the music of the logo and the story film; PREINTRO.GUM's OnPageOff stops it; INTRO.GUM's OnPageOff starts Menu_Music_2 for the title. Our SKIP goes from the logo or the story straight to the title (`k3_intro`, port_menu.cpp, `leave`) with PlayMusic("Menu_Music_2") and no StopMusic.
+- Measured (`build/intro.sh` with KZ_AUDIO_DUMP, `build/imcmp.py`): skipped in the logo or the story, Menu_Music_1 runs on without a break for the 15 s looked at and Menu_Music_2 is not heard; skipped in the intro, only Menu_Music_2, as in the game's scripts.
+- Fix: gMenu:StopMusic() before PlayMusic in `leave`. The same three skips again: only Menu_Music_2 from the first half second on, as after the intro.
+- Checked with the keyboard; a controller's SKIP runs the same page function. The mouse half is below.
+- Backup of play/: `build/snapshots/play_before_skipmusic`; source `src_before_skipmusic`.
+
+## Issue 22, first half: the mouse read just in time (29 December 2026, released in 1.0.6)
+- Killzone 3 reads the mouse at the start of a frame and shows that frame a blank or two later. Now the main thread waits before the player's view takes the mouse, until just before the blank that lets the frame go (gcm.cpp, "the mouse read just in time"; `late_turn` in kz3_input.cpp). The picture leaves at the same blank as before.
+- Mouse read to picture shown, median, old and new (`build/latab.sh`, 18 s each): 30 fps 69.7 and 14.8 ms; 60 fps 1440p 35.2 and 9.5; 120 fps 1440p 17.1 and 7.2; 120 fps 4K 17.6 and 7.6; 240 fps 1440p 8.8 and 6.3. Frame rate the same; 1 % low the same or better, but 184 against 190 at 240 fps (within the spread).
+- Turning at 4K and 120 fps (`build/evencam.sh`): read every 8.34 ms, sd 0.03; steps within 2 to 3 % of each other. Also tried: the exosuit, pause and resume, window, borderless, fullscreen.
+- UNCAPPED has no blank to wait for and is as before. In the first 5 s or so of a level the old way applies. KZ_JIT=0 is the old way.
+
+## Issue 24: "the GPU did not finish a picture in 10 s" (29 December 2026, released in 1.0.6)
+- A player's 1.0.1 stopped after 21 minutes in the snow level, at 165 fps. **The cause is reasoned from the log and the code, not reproduced**: the GPU itself waited for the display to give an image back, so when one never came, every picture after it stood still, and so did the jobs that wait for the GPU.
+- Now the thread that shows pictures waits, with a fence, and an image goes to the GPU's work only when it is free. When none comes back within 2 s that is logged and the swapchain is made anew. `KZ_ACQUIRE_STUCK=N`: the display never gives the N-th image back. Tried so in a window, borderless and fullscreen: a stop of 2 s, then the game goes on. A picture that is not done after 3 s is logged with what it held.
+- Minimised, restored, resized, both quickly after each other: `build/winmode.sh MODE FPS` (0 window, 1 borderless, 2 fullscreen).
+- **UNCAPPED still takes images with a semaphore**, as before, and could stand still in the same way.
+
+## Issue 20: water missing at a wide field of view (29 December 2026, released in 1.0.6)
+- See PC_SETTINGS.md, "Water at a wide view" (kz3_water.cpp). The warning beside the slider is gone (`PORTA-7`, `txt_warn`).
+- Backups for the three: play/ `build/snapshots/play_before_jit`; sources `src_before_jit`, `src_before_stuck`, `src_before_water`.

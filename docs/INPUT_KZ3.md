@@ -374,3 +374,6 @@ candidates +0x48 0x619A28, +0x5C 0x6196F8).
 - **D-pad, Xbox.** The four pictures on the sheet are drawn over (`xbox_caps`), menus write [UP], [LEFT/RIGHT].. .
 - **CO-OP with one PS4/PS5 and one Xbox controller** (`pads_differ`): the prompts of both followed whoever pressed last. Now the sheet keeps the game's pictures, the Xbox ones stand below it, and each player gets his own (`pad_key`). One picture for both remains: the tab on the grenades.
   Tests: KZ_PAD_KINDS=1 or 2 (who has the Xbox one), KZ_HINT_TEST="=text with [ICON ..]".
+
+## The mouse read just in time (29 December 2026)
+Issue 22: the mouse felt slower than in K2XPC. It is read right before the blank that lets the frame go: STATUS.md, "Issue 22, first half", and the comment in gcm.cpp.

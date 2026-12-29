@@ -93,6 +93,41 @@ static u32 blank_count_word(u32 h) {
     }
     return 0;
 }
+// ---- the mouse read just in time (29 Dec 2026, issue 22; K2XPC's idea, fitted to how Killzone 3 makes a frame)
+// The engine starts a frame when the picture before the last is out, reads the mouse at once and has its part done 1 to 2 ms later; what does not depend on the view it has handed over before. The queue draws that,
+// waits for the blank (the label the engine's blank handler sets), draws the rest and flips 1 to 2 ms after the blank: at 60 fps the mouse was 31 ms old by then, at 120 fps 15. So the main thread waits right before
+// the player's view takes the mouse, until that blank less its own work after it (95 % of the last 64 frames) less a reserve for the jobs that write the rest of the commands (about 1 ms here). The reserve grows whenever
+// the queue had to wait for commands between the blank and the flip, and shrinks again slowly. The picture leaves at the same blank as before. Only while mouse and keyboard play; UNCAPPED has no blank to wait for.
+// KZ_JIT=0: as before. Tests: KZ_JIT_LOG=1 each frame, KZ_JIT_LEAD=16/8/4 these times before the blank, 120 frames each (build/jitfix.py).
+struct JitFrame { u32 id = ~0u; double read = 0, due = 0; bool waited = false; }; static JitFrame jf[8]; static std::mutex jit_lock; // under it:
+constexpr double JIT_RESERVE = 2.5; static double jit_go = 0, jit_taken_go = 0, jit_reserve = 3, jit_lead = 0, mains[64]; static u32 jit_taken = ~0u, mains_n = 0, jit_good = 0, jit_queued = 0;
+static double jit_hungry = 0; // the queue thread's own: how long it waited for commands between the blank and the flip
+static double jit_ms() { return gcm_time_ns() / 1e6; } static const bool jit_log = getenv("KZ_JIT_LOG") != nullptr, jit_may = [] { const char* e = getenv("KZ_JIT"); return KZ_GAME == 3 && !(e && *e == '0'); }();
+static void jit_blank() { if (!jit_may) return; std::lock_guard g(jit_lock); jit_go = jit_ms(); } // a blank that lets a frame go
+static void jit_main_done() { if (!jit_may) return; std::lock_guard g(jit_lock); const JitFrame& f = jf[jit_queued & 7]; if (f.id == jit_queued) mains[mains_n++ % 64] = jit_ms() - f.read; jit_queued++; }
+static void jit_queue_goes() { if (!jit_may) return; std::lock_guard g(jit_lock); const u32 id = (u32)flips.load(); if (jit_taken == id) return; jit_taken = id; jit_taken_go = jit_go; jit_hungry = 0; } // the blank of frame number `flips` has come
+static void jit_starved(u64 since) { if (jit_may && since && jit_taken == (u32)flips.load()) jit_hungry += (gcm_time_ns() - since) / 1e6; }
+static void jit_flipped() {
+    if (!jit_may) return; std::lock_guard g(jit_lock); const u32 id = (u32)flips.load(); const JitFrame& f = jf[id & 7]; if (f.id != id || !f.due) return;
+    if (f.waited && jit_hungry > .15) { static u32 last; if (id - last > 8) jit_reserve = std::min(jit_reserve + std::min(std::max(jit_hungry, .3), 1.), 12.); last = id; jit_good = 0; } else if (++jit_good >= 120) { jit_good = 0; jit_reserve += (JIT_RESERVE - jit_reserve) * .1; }
+    if (jit_log) kz_log("flip: %u asked %.2f read %.2f after %.2f hungry %.3f reserve %.2f%s", id, jit_lead, f.due - f.read, jit_ms() - f.due, jit_hungry, jit_reserve, f.waited ? " waited" : "");
+}
+u64 gcm_blank_ns(); u64 gcm_mouse_wait(bool mouse) { // the main thread, before the view takes the mouse: waits, and says for which moment to take it (gcm_time_ns; 0: the caller knows better). Once per frame
+    if (!jit_may) return 0; static u32 done = ~0u; static u64 gave = 0; double until = 0; bool waits = false; { std::lock_guard g(jit_lock); if (jit_queued == done) return gave; done = jit_queued; gave = 0;
+        const double now = jit_ms(), period = gcm_blank_ns() / 1e6 * (counts_two(game_fps()) ? 2 : 1); JitFrame& f = jf[done & 7]; f = {}; f.id = done; const u32 ahead = done - jit_taken;
+        if (mouse && period > 0 && jit_taken != ~0u && ahead >= 1 && ahead <= 2 && now - jit_taken_go < 3 * period) f.due = jit_taken_go + ahead * period; // the blank this frame will go at
+        if (f.due > now && mains_n >= 64) {
+            double w[64]; std::copy(mains, mains + 64, w); std::nth_element(w, w + 60, w + 64); const double want = w[60] + jit_reserve;
+            if (jit_lead <= 0) jit_lead = want; jit_lead += std::min(std::max(want - jit_lead, -.004 * period), .02 * period); // little by little: a view that turns evenly stays even
+            static const std::vector<double> fixed = [] { std::vector<double> v; if (const char* e = getenv("KZ_JIT_LEAD")) for (const char* q = e; *q;) { char* n; v.push_back(strtod(q, &n)); q = *n ? n + 1 : n; } return v; }(); if (!fixed.empty()) jit_lead = fixed[done / 120 % fixed.size()];
+            until = f.due - jit_lead; f.waited = waits = until > now; if (now - until > .5 * period) until = 0;
+        } else jit_lead = 0;
+    }
+    if (waits) { const double d = until - jit_ms(); timeline("mouse waits", (u32)(std::max(d, 0.) * 1000)); static const HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        if (timer && d > 1) { LARGE_INTEGER due; due.QuadPart = -(LONGLONG)((d - .7) * 10000); if (SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(timer, 100); }
+        while (jit_ms() < until) YieldProcessor(); }
+    { std::lock_guard g(jit_lock); jf[done & 7].read = jit_ms(); } return gave = until > 0 ? (u64)(until * 1e6) : 0;
+}
 static PPU_FUNC(interrupt_main) {
     for (u64 seen = vblanks;;) {
         if (u64 s = vblank_skip.exchange(0); s > seen) seen = s;
@@ -102,7 +137,8 @@ static PPU_FUNC(interrupt_main) {
         for (u32 u : us) { timeline("user handler", u); call1(ctx, h_user, u); timeline("handler done", u); }
         // The engine shows a new frame at every second vertical blank: its handler (v1.00: 0x48F40) counts 0xED18CC down from 2 and lets the next frame go at 0.
         // 30 and 45 fps keep that (blanks at 60 and 90 Hz); otherwise every blank is the last one, and the blanks come as often as the frames should (vblank_main).
-        for (u64 now = vblanks; seen < now; seen++) { const u32 h = h_vblank; if (const u32 w = blank_count_word(h); w && !counts_two(game_fps())) st32(P(w), 1); call1(ctx, h, 1); }
+        for (u64 now = vblanks; seen < now; seen++) { const u32 h = h_vblank, w = blank_count_word(h); if (w && !counts_two(game_fps())) st32(P(w), 1);
+            const bool go = !w || !(ld32(P(w)) + 1 & 1); call1(ctx, h, 1); if (go) jit_blank(); }
     }
 }
 // The engine's vertical blank: 59.94 Hz (the console's) for 30 and 60 frames a second, 89.91 Hz for 45 and 90, 74.93 for 75, 119.88 Hz for 120, the monitor's refresh for DISPLAY (0), half of it for HALF DISPLAY (-2).
@@ -176,7 +212,7 @@ static void do_flip(u32 id) {
     timeline("flip", id); if (ring_slow) ring_flip(); if (flip_mode == 1) { u64 v = vblanks; vblanks.wait(v); }
     rsx_flip(bufs[id & 7].offset, bufs[id & 7].pitch, bufs[id & 7].w, bufs[id & 7].h);
     release(LABELS + 0x10, 0);                                           // label 1: the driver clears it when a flip completes; the engine waits on it
-    flips++; { std::lock_guard g(intr_lock); pending_flips++; } SetEvent(vblank_event);
+    jit_flipped(); flips++; { std::lock_guard g(intr_lock); pending_flips++; } SetEvent(vblank_event);
     if (static const bool watch = getenv("KZ_IOWATCH") != nullptr; watch && flips % 300 == 0) { // temporary: does the table of mapped main memory change?
         static std::vector<u16> was; std::vector<u16> now(4096 + 512); for (u32 i = 0; i < 4096 + 512; i++) now[i] = ld16(P(IO_TABLE + (i < 4096 ? i * 2 : 0x4000 + (i - 4096) * 2)));
         if (!was.empty() && now != was) { std::string t; for (u32 i = 0; i < now.size(); i++) if (now[i] != was[i]) { char b[48]; snprintf(b, sizeof b, " %s%03X:%04X->%04X", i < 4096 ? "ea" : "io", i < 4096 ? i : i - 4096, was[i], now[i]); t += b; } kz_log("IOWATCH flip %llu:%s", (unsigned long long)flips.load(), t.c_str()); }
@@ -202,9 +238,10 @@ static void method(u32 m, u32 v) {
     case 0x0064: sem_off = v; return;
     case 0x0068: { // acquire: wait until the label holds v
         u32 ea = label_ea(sem_dma, sem_off); auto w = std::atomic_ref<u32>(*(u32*)P(ea));
+        const bool blank = jit_may && v == 1 && ea == ld32(P(0x13A59E8));
         if (w.load() != bs(v)) timeline("wait label", ea, v);
         u64 since = 0; for (u32 i = 0; w.load(std::memory_order_acquire) != bs(v); i++) { poll_aside(); if (i >= 4000 || (i >= 256 && i % 64 == 0)) idle_tick(); queue_pause(i, since); if (static u64 told; i > 8000 && since != told && gcm_time_ns() - since > 10000000000ull) { told = since; kz_log("gpu: still waiting for label %08X to become %X (now %X)", ea, v, bs(w.load())); } }
-        timeline("label held", ea, v); if (since) hitch_wait("label", ea, since); rsx_tick(RSX_ACQUIRED); return; }
+        timeline("label held", ea, v); if (blank) jit_queue_goes(); if (since) hitch_wait("label", ea, since); rsx_tick(RSX_ACQUIRED); return; }
     case 0x006C: timeline("release 6C", sem_off, v); release(label_ea(sem_dma, sem_off), v); return;
     case 0x1D6C: sem_off4097 = v; return;
     case 0x1D70: release(label_ea(0x66616661, sem_off4097), (v & 0xFF00FF00) | (v >> 16 & 0xFF) | (v & 0xFF) << 16); return; // colour pipe swaps red and blue
@@ -269,12 +306,12 @@ static void fifo_main() {
     for (u32 idle = 0;;) {
         immediate(); poll_aside(); u32 put = bs(ctl(0).load(std::memory_order_acquire));
         if (get == put) { if (!idle) timeline("idle", get); if (!aside.on) ctl(4).store(bs(get), std::memory_order_release); if (++idle % 64 == 0 || idle >= 8000) idle_tick(); queue_pause(idle, since); continue; }
-        if (idle) { timeline("commands", get); hitch_wait("commands", get, since); } idle = 0; if (put != last_put) { last_put = put; rsx_tick(RSX_NEW_COMMANDS); }
+        if (idle) { timeline("commands", get); hitch_wait("commands", get, since); jit_starved(since); } idle = 0; if (put != last_put) { last_put = put; rsx_tick(RSX_NEW_COMMANDS); }
         u32 c = rd(get), n = c >> 18 & 0x7FF;
         if (c == (0x20000000 | get) || c == (get | 1)) { // a jump to itself: a job has not finished the commands that follow and will replace this word
             if (!wait) timeline("wait for job", get); if (!aside.on && wait % 64 == 0 && !rsx::post_on_gpu && set_aside(get, ret, put)) { wait = 0; gcm_job_wait = false; continue; } if (wait == 1000) gcm_job_wait = true; if (++wait % 64 == 0 || wait >= 8000) idle_tick(); queue_pause(wait, since);
             if (static u64 told; wait > 8000 && since != told && gcm_time_ns() - since > 10000000000ull && (told = since)) kz_log("gpu: waiting 10 s at IO %08X (%08X) for commands that a job should have written", get, gcm_io_to_ea(get)); continue; }
-        if (wait) { timeline("job done", get); hitch_wait("job", gcm_io_to_ea(get), since); gcm_job_wait = false; wait = 0; rsx_tick(RSX_ACQUIRED); }
+        if (wait) { timeline("job done", get); hitch_wait("job", gcm_io_to_ea(get), since); jit_starved(since); gcm_job_wait = false; wait = 0; rsx_tick(RSX_ACQUIRED); }
         if ((c & 0xE0000003) == 0x20000000) get = c & 0x1FFFFFFC;        // jump
         else if ((c & 3) == 1) get = c & 0xFFFFFFFC;                     // jump, long form
         else if ((c & 3) == 2) { if (ret != ~0u) kz_fatal(nullptr, "gpu: nested call at %08X", get); ret = get + 4; get = c & 0xFFFFFFFC; }
@@ -356,7 +393,7 @@ HLE(cellGcmSetQueueHandler) { h_queue = A32(0); }
 HLE(_cellGcmSetFlipCommand) { // (context*, id)
     u32 cx = A32(0), id = A32(1), cur = ld32(P(cx + 8)); if (id > 7) RET(0x802100FF);
     if (cur + 8 > ld32(P(cx + 4))) { u32 cb = ld32(P(cx + 12)); ctx.r[3] = cx; ctx.r[4] = 2; guest_call(ctx, cb); if ((s32)A32(0)) RET(A32(0)); cur = ld32(P(cx + 8)); }
-    hitch_frame(0); pace_queue_flip(); st32(P(cur), 1 << 18 | M_FLIP); st32(P(cur + 4), id); st32(P(cx + 8), cur + 8); RET(OK);
+    timeline("game flip", id); jit_main_done(); hitch_frame(0); pace_queue_flip(); st32(P(cur), 1 << 18 | M_FLIP); st32(P(cur + 4), id); st32(P(cx + 8), cur + 8); RET(OK);
 }
 // Tiling and depth-culling hints describe how the RSX stores surfaces. The renderer keeps surfaces as images, so they are only recorded.
 HLE(cellGcmSetTileInfo) { kz_log("tile %u: location %u offset %08X size %08X pitch %u comp %u", A32(0), A32(1), A32(2), A32(3), A32(4), A32(5)); RET(OK); }

@@ -83,8 +83,13 @@ The camera copies its angle (`+130`) when a level begins, so that copy is change
 
 In Killzone 3 cover, melee, mounted and heavy guns, ammo boxes, valves and dying follow the setting too since 29 December 2026 (docs/INPUT_KZ3.md); films and vehicles seen from outside do not.
 
-Killzone 3, 27 December 2026 (the user's wish): while FIELD OF VIEW is above the game's 80, the DISPLAY page says beside the slider that a wider view can cause visual glitches and to lower it if one is seen
-(`PORTA-7`, `txt_warn`; 20 languages). Not for WEAPON FOV and AIMING FOV, and not at 80 or less.
+### Water at a wide view (Killzone 3, issue 20, 29 December 2026)
+Above 80 degrees, and in wide pictures, water was missing in strips and blocks, mostly when looking down. (A warning stood beside the slider from 27 to 29 December; it is gone.)
+- The water job (wws46) makes each plate of water out of square cells. It begins with cells of 128 m and goes on, 1/sqrt(2) of the size at a time, with those in the view at a depth of less than 25 cells (M+620 / 128; M = 0x15972B0). A step may have 9216 cells (M+632: 16 bytes each, which fills the
+  SPU's memory). When there are more, b3d0 takes rows away until it fits, and there is no water there. At 80 degrees the largest step was 88x92; at 95 degrees one of 104x112 lost six strips.
+- `kz3_water.cpp` (hook 2134C4, right before the job starts) works out the cells of every step for each plate in view, and when one is too large makes the 25 smaller for that picture, and the 10 cells for the height of the waves (M+820) with it. Views no wider than the console's 80 degrees in 16:9 keep the game's own numbers.
+- Checked: 36 jobs each at 110 degrees in 16:9 and in 32:9 with no strip lost (before the fix the job lost strips from 95 to 100 degrees on); the least detail was 8.1 of 25, at 32:9 and 110 looking down. The detail swinging between 11 and 25 with the camera still does not show (`KZ_WATER_SWING`).
+- Tests: `KZ_WATER=0` the old way, `KZ_WATER_LOG=1`; `build/watrun.sh TAG` (a sweep with captured jobs), `build/watinst.py` (the job with prints, for tools/spujob), `build/watcuts.sh TAG`, `build/watmodel.py`, `build/waterst.py`. Only the flooded road of Evacuation Orders 4 was seen from inside the water; Six Months On 3 from beside it.
 
 ## Aspect ratio (Killzone 3, 26 December 2026)
 GRAPHICS > ASPECT RATIO: AUTO (the screen's shape, the default), 16:9, 16:10, 21:9, 32:9, and under it RESOLUTION with the sizes of that shape, as in K2XPC. 16:9: 640x360, 854x480, 960x540, 1280x720, 1600x900, 1920x1080,
@@ -107,7 +112,7 @@ GRAPHICS > ASPECT RATIO: AUTO (the screen's shape, the default), 16:9, 16:10, 21
 - DISPLAY (`k3_disp` in port_menu.cpp): DISPLAY MODE (`build/modetest.sh` tries all three), ASPECT RATIO, RESOLUTION, FRAME RATE, CUTSCENE FRAME RATE, FPS COUNTER, HDR, HDR BRIGHTNESS, HDR HIGHLIGHTS (docs/HDR.md), the three FOV bars, SET FOV TO DEFAULT. The page takes the place of the unused developer page `multiplayer/cheats.gum`. GRAPHICS keeps SHADOW QUALITY, LEVEL OF DETAIL, POST PROCESS RESOLUTION (since 27 December; POST_KZ3.md; a select of three values like RESOLUTION, because its list ends at the picture's height) and the post effects.
 - SHADOW QUALITY (`shadows`, 0 = AUTO): AUTO (grows with the resolution, as before; the number shown is its size), 1024 (ORIGINAL), 2048, 3072, 4096. RENDERER.md, "Shadow maps of their own size".
 - LEVEL OF DETAIL (`lod`): 50 to 300 %, 100% (ORIGINAL). A scene or light view (made in 812D68) has two numbers: +7F0 times the distance chooses the model, and an object is not drawn any more when that passes its last distance times +7F4. Above 100 % only +7F0 shrinks (hook on 00805EE8, return address 812FE4): finer models, and objects seen from farther. Below 100 % both grow (hook on 00812D68): coarser models, nothing goes away. With +7F0 alone, 50 and 60 % made walls that give cover vanish at the user's checkpoint. The streaming cameras (4E37D8, 4E3B30) keep the console's number, so loading is unchanged.
-- Test runs: `KZ_SHADOWS`, `KZ_LOD` (such a run does not save the settings). Live rows (`gfx/ROW/STEPS`): 10 SHADOW QUALITY, 11 LEVEL OF DETAIL, 7..9 the FOVs.
+- Test runs: `KZ_SHADOWS`, `KZ_LOD` (such a run does not save the settings). Live rows (`gfx/ROW/STEPS`): 10 FIELD OF VIEW, 11 WEAPON FOV, 12 AIMING FOV, 13 SHADOW QUALITY, 14 LEVEL OF DETAIL.
 - Cost at the user's checkpoint, value and 100 % by turns in the same battle (`build/optsweep.sh`; 100 % against itself differs by up to 5 % there, the first value looks too slow), 720p: 50 % no measurable difference, 200 % -12 %, 300 % -20 % (197 fps). Shadows at 2160p: 1024 and 2048 within that error, 4096 -5.5 % (171 fps, GPU +0.31 ms). Defaults, old build against new: 720p 305 / 305, 1440p 296 / 296, 2160p 214 / 215 fps.
 - Pictures: `build/lodbattle.sh TAG "50 300"` (the battle), `build/lodstill.sh` (a section's first view).
 
