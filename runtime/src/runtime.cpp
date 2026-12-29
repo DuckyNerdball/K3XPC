@@ -76,10 +76,20 @@ static void dump(PPUContext& c) {
     }
 }
 
+static thread_local const CONTEXT* fault_context; // the host registers of an access violation: generated functions keep the guest's registers in them, so they say more than those of the context
+static void fatal_memory() { // tests: KZ_FATAL_MEM=FILE,FROM,TO,FROM,TO..: this guest memory as it was at the failure, one range after the other, then 16 KB of the host stack
+    static const char* const e = getenv("KZ_FATAL_MEM"); if (!e) return; std::string n = e; const size_t c = n.find(','); if (c == n.npos) return; const char* p = e + c; n.resize(c); struct R { u32 a, b; std::vector<u8> d; }; std::vector<R> v;
+    while (*p == ',') { char* q; const u32 a = strtoul(p + 1, &q, 16), b = strtoul(q + 1, &q, 16); p = q; v.push_back({ a, b, std::vector<u8>(b - a) }); }
+    for (auto& r : v) { SIZE_T got; for (u32 o = 0; o < r.b - r.a; o += 0x1000) ReadProcessMemory(GetCurrentProcess(), g_mem + r.a + o, r.d.data() + o, 0x1000, &got); }
+    std::vector<u8> st(0x4000); SIZE_T got; const u64 sp = fault_context ? fault_context->Rsp : (u64)_AddressOfReturnAddress(); for (u32 o = 0; o < 0x4000; o += 0x1000) ReadProcessMemory(GetCurrentProcess(), (void*)(sp + o), st.data() + o, 0x1000, &got);
+    if (FILE* f = fopen(n.c_str(), "wb")) { for (auto& r : v) fwrite(r.d.data(), 1, r.d.size(), f); fwrite(st.data(), 1, st.size(), f); fclose(f); }
+}
 [[noreturn]] void kz_fatal(PPUContext* ctx, const char* fmt, ...) {
     static std::mutex m; m.lock(); // the first failure is the one reported; later ones block here until exit
+    fatal_memory();
     char b[2048]; va_list v; va_start(v, fmt); vsnprintf(b, sizeof b, fmt, v); va_end(v);
     kz_log_flush(); fprintf(stderr, "\nFATAL on thread %u (%s): %s\n", tl_thread ? tl_thread->id : 0, tl_thread ? tl_thread->name.c_str() : "host", b);
+    if (const CONTEXT* h = fault_context) fprintf(stderr, "  host rax %llX rcx %llX rdx %llX rbx %llX rsp %llX rbp %llX rsi %llX rdi %llX\n  host r8 %llX r9 %llX r10 %llX r11 %llX r12 %llX r13 %llX r14 %llX r15 %llX; guest memory at %llX\n", h->Rax, h->Rcx, h->Rdx, h->Rbx, h->Rsp, h->Rbp, h->Rsi, h->Rdi, h->R8, h->R9, h->R10, h->R11, h->R12, h->R13, h->R14, h->R15, (u64)g_mem);
     if (ctx) dump(*ctx);
     if (gcm_flips()) gcm_report();
     kz_end(3);
@@ -315,6 +325,7 @@ GuestThread* thread_new(u32 opd, u64 arg, s32 prio, u32 stack, const char* name,
 static LONG CALLBACK on_fault(EXCEPTION_POINTERS* e) {
     auto& r = *e->ExceptionRecord;
     if (r.ExceptionCode == EXCEPTION_ACCESS_VIOLATION && tl_thread) {
+        fault_context = e->ContextRecord;
         u64 a = r.ExceptionInformation[1] - (u64)g_mem;
         if (a < (1ull << 32) + 0x10000) { // where in the host code: a generated function of the game module, named by its PDB (llvm-symbolizer)
             HMODULE m = nullptr; wchar_t mn[MAX_PATH] = L"?"; GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)r.ExceptionAddress, &m); if (m) GetModuleFileNameW(m, mn, MAX_PATH);

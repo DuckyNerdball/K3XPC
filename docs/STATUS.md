@@ -679,3 +679,16 @@ The user's report of zip 7a983328...: every sound twice on a ROG Ally. Our fault
 - **One test start crashed, not explained**: inside NVIDIA's shader compiler (`nvoglv64.dll`, address 8, called from `lib_build`) while three games made their 31,000 shader halves at once; not repeated in 12 such starts, 9 of them cold (`build/coldstart.sh`), nor in any single start.
   Not a lack of memory, no hardware error in Windows' log. With the illegal instruction of 26 December the second fault on this PC that never came back.
 
+**On GitHub (28 December 2026).** The page, the source and release v1.0.0 are in dodoflump/K3XPC (private at that time). `tools/package/make_source.py` lays out what is published and refuses game files. The package's programs now build without translated game code (CMakeLists.txt; before, CMake stopped), so
+the published source makes K3XPC.exe by itself: built from the export alone in 21 s, installed as a player does, a BOTZONE match, quit: no fault.
+Public since the same evening. The launcher against the real release: 1.0.0 says UP TO DATE; told it is 0.9.0 (`KZ_UPDATE_AS`) with two files altered, it downloaded the release, replaced those two of 328, kept userdata and started the new version.
+
+## The crashes on the ROG Ally (28 December 2026, night; K3XPC 1.0.1, in play/ too)
+The user's report of 1.0.0: "played fine then kept crashing". Two logs, both in Evacuation Orders: brbClient reading address 100, brbDriver reading address 0. **A flaw of the game's own sound mixer that a late thread brings out**: `runtime/src/kz3_mixer.cpp`,
+"A pass with too many jobs". A pass of the mixer has half of a ring of job descriptors per sound group and nothing checks whether it is full; seven blocks in one pass (the thread woke late) times three jobs a block do not fit into 16, and the 17th is written
+over the next group. Not the new translation of the sound programs (56,000 altered jobs, old against new: no difference), and not only the Ally: any PC whose processor is busy for 35 ms. Now a job without room gets a descriptor in memory of ours.
+- Reproduced: with six groups sorted in between (`KZ_MIXER_ARM=1`) the old way ends 16 of 16 starts, with the Ally's second fault; the new way 0 of 16, with up to 42 jobs where 16 have room. Three jobs a block were also seen without any forcing.
+- Checked: four games in Evacuation Orders for 45 s each, one with every job in spare memory (385), one with the worst case; rsx 603, SPURS 16,380,331, text 328, pad, audio, scalar: 0 wrong. 1.0.1 unpacked over an installed 1.0.0: the launcher builds the
+  game code again by itself, userdata stays, a BOTZONE match at 1440p: 236 fps as before.
+- Test helpers: `KZ_MIXER_TEST/LATE/ARM`, `KZ_FATAL_MEM=FILE,FROM,TO,..` (guest memory at a failure), `build/startcrash.sh`, `build/latetest.sh`, `build/rings.py`, `build/upgrade.py`.
+- Not tried: a real ROG Ally with this build. Before: `build/snapshots/src_before_brb`, `play_before_brb`, `before_1.0.1`.

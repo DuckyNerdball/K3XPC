@@ -85,3 +85,5 @@ A84660 EDGE zlib: a piece to unpack, done by the thread that gives it (kz3_unpac
 7248BC a sequence stops: after a skip its speech too (kz3_cutscene.cpp)
 7160D0 a scene's speech starts, noted down (kz3_cutscene.cpp)
 5215D8 the map packs hand their lists of levels to the menus (kz3_botzone.cpp: BOTZONE gets the two it leaves out)
+D8BB1C one block of the sound mixer's pass (kz3_mixer.cpp: three blocks a pass at most)
+D94A2C a job of the sound mixer (kz3_mixer.cpp: none past the end of its ring)
