@@ -145,7 +145,7 @@ std::string kbm_slider_value(int s) { char b[16]; snprintf(b, 16, slides[s].step
 
 void kz3_prompts_poll(); static void prompts_poll() { kz3_prompts_poll(); } // kz3_prompts.cpp
 // ---- window
-namespace rsx { extern bool (*kz_window_message)(void* window, unsigned message, u64 w, s64 l, s64* result); } // gpu/vk.cpp
+namespace rsx { void pointer_picture(const u32* px, u32 size, float hot); extern bool (*kz_window_message)(void* window, unsigned message, u64 w, s64 l, s64* result); } // gpu/vk.cpp
 static bool captured; static HCURSOR own_cursor;
 static HCURSOR make_cursor(int size) { // a blade in the light grey of the menus, with the red mark that stands at the selected entry
     BITMAPV5HEADER h{}; h.bV5Size = sizeof h; h.bV5Width = size; h.bV5Height = -size; h.bV5Planes = 1; h.bV5BitCount = 32; h.bV5Compression = BI_BITFIELDS; h.bV5RedMask = 0xFF0000; h.bV5GreenMask = 0xFF00; h.bV5BlueMask = 0xFF; h.bV5AlphaMask = 0xFF000000; void* bits = nullptr; HDC dc = GetDC(nullptr); HBITMAP b = CreateDIBSection(dc, (BITMAPINFO*)&h, DIB_RGB_COLORS, &bits, nullptr, 0); ReleaseDC(nullptr, dc); if (!b) return nullptr;
@@ -155,7 +155,7 @@ static HCURSOR make_cursor(int size) { // a blade in the light grey of the menus
     for (int y = 0; y < size; y++) for (int x = 0; x < size; x++) {
         float u = (x + .5f) * k, v = (y + .5f) * k, a = dist(blade, u, v), m = dist(mark, u, v), solid = std::max(cover(a - 1.2f), cover(m - 1.f)), light = cover(a), red = cover(m); float g = 236 - 3.2f * v; float r = (g * light + 178 * red), gr = (g * light + 8 * red), bl = ((g - 8) * light + 8 * red);
         auto c = [](float f) { return (u32)std::min(std::max(f, 0.f), 255.f); }; ((u32*)bits)[y * size + x] = (u32)(solid * 255 + .5f) << 24 | c(r * solid) << 16 | c(gr * solid) << 8 | c(bl * solid); }
-    HBITMAP none = CreateBitmap(size, size, 1, 1, nullptr); ICONINFO ii{ FALSE, (DWORD)(2 / k), (DWORD)(2 / k), none, b }; HCURSOR r = (HCURSOR)CreateIconIndirect(&ii); if (const char* e = getenv("KZ_CURSOR_OUT")) if (FILE* f = fopen(e, "wb")) { fwrite(bits, 4, (size_t)size * size, f); fclose(f); } DeleteObject(none); DeleteObject(b); return r;
+    HBITMAP none = CreateBitmap(size, size, 1, 1, nullptr); rsx::pointer_picture((const u32*)bits, (u32)size, 2 / k); ICONINFO ii{ FALSE, (DWORD)(2 / k), (DWORD)(2 / k), none, b }; HCURSOR r = (HCURSOR)CreateIconIndirect(&ii); if (const char* e = getenv("KZ_CURSOR_OUT")) if (FILE* f = fopen(e, "wb")) { fwrite(bits, 4, (size_t)size * size, f); fclose(f); } DeleteObject(none); DeleteObject(b); return r;
 }
 static void capture(HWND h, bool on) { if (on) { RECT r; GetClientRect(h, &r); MapWindowPoints(h, nullptr, (POINT*)&r, 2); ClipCursor(&r); } else if (captured) ClipCursor(nullptr); captured = on; }
 // Raw input. Each report is a WM_INPUT message; a fast mouse sends 1000 to 8000 a second, and handled one message at a time they can fall
@@ -190,7 +190,7 @@ static bool on_message(void* window, unsigned m, u64 w, s64 l, s64* result) {
     case WM_TIMER: if (w == 1) { prompts_poll(); capture(h, GetForegroundWindow() == h && kz3_in_game()); *result = 0; return true; } return false;
     case WM_MOUSEMOVE: { // where in the picture, which keeps its shape inside the window
         RECT r; GetClientRect(h, &r); const float ww = (float)r.right, wh = (float)r.bottom, shape = picture_shape(), pw = std::min(ww, wh * shape), k = std::min(pw / 1280, pw / shape / 720); /* the menus stand on a 16:9 page in the middle of the picture (ASPECT RATIO) */ if (k <= 0) return false; float x = ((short)LOWORD(l) - (ww - 1280 * k) / 2) / k, y = ((short)HIWORD(l) - (wh - 720 * k) / 2) / k; if (x != cursor_x || y != cursor_y) { cursor_x = x; cursor_y = y; cursor_moves++; } return false; }
-    case WM_SETCURSOR: if (LOWORD(l) == HTCLIENT) { const bool show = kz3_menu_visible() && !kz3_in_game(); SetCursor(show ? own_cursor : nullptr); if (static const bool log = getenv("KZ_RAW_TEST") != nullptr; log) kz_log("cursor: %s", show ? own_cursor ? "own" : "missing" : "hidden"); *result = TRUE; return true; } return false;
+    case WM_SETCURSOR: if (LOWORD(l) == HTCLIENT) { const bool show = kz3_menu_visible() && !kz3_in_game(); SetCursor(show && !stereo_layout() /* gpu/trophies.cpp draws it for each eye */ ? own_cursor : nullptr); if (static const bool log = getenv("KZ_RAW_TEST") != nullptr; log) kz_log("cursor: %s", show ? own_cursor ? "own" : "missing" : "hidden"); *result = TRUE; return true; } return false;
     }
     return false;
 }

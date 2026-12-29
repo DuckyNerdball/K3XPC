@@ -711,3 +711,11 @@ fragment program".
 - Standard settings: every record 80 and 60 as before. Changed while in cover: 80, 100, 110 and back to exactly 80. Pad, text and audio tests pass.
 - Not tried: valves, doors and charges at a wide view, the exoskeleton, split screen.
 - Installed in play/ (before: build/snapshots/play_before_issue4). Goes into 1.0.2 with issue 3.
+
+**Stereoscopic 3D, issue 8 (29 December 2026).** The game's own 3D as an option, OFF by default: OPTIONS > SET UP 3D TV, side by side or top and bottom, 20 languages. Details and tests: docs/STEREO3D.md.
+- Not tried on a real 3D screen. 2D speed unchanged.
+- Installed in play/ (before: build/snapshots/play_before_stereo). Not released.
+
+**The Asian disc works (issue 7, 29 December 2026).** BCAS25008 as a decrypted .iso with its update 1.14: `data_ps3.psarc` byte for byte the USA disc's (`build/isocmp.py`), the decrypted EBOOT.elf and added_data_ps3.psarc too; 28 small patches of the update differ from the USA's (22 from the EU's).
+- The public 1.0.2 zip takes it as it is (`python build/fresh.py asia`): built, 38,170 shaders, a BOTZONE match, level 2-1, saves as BCAS25008-KILLZONE3. Its launcher only notes that it was not tested with this disc.
+- Listed officially since the same day (`kGameVersions`, launcher and package texts, README draft), checked in the launcher (`build/regioncases.py`). For the release after 1.0.2; not packaged or released. Asian map packs not tried.

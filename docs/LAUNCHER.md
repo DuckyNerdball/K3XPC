@@ -5,7 +5,7 @@ shader. It is K2XPC's launcher made over for Killzone 3 1.14: `runtime/src/launc
 (`K3XPC Skip Launcher.exe`: straight into the game). Left out on purpose: the PS3 controller setup. The map packs are optional (see "Map packs" below).
 
 ## What it looks for
-Folders of any name in `UPDATE AND GAME DATA HERE` (or the one from CHOOSE FOLDER): the disc BCUS98234 (USA) or BCES01007 (Europe, the same data; a folder with PS3_GAME, or a decrypted .iso), update 1.14 with a decrypted `USRDIR/EBOOT.elf` and both
+Folders of any name in `UPDATE AND GAME DATA HERE` (or the one from CHOOSE FOLDER): the disc BCUS98234 (USA), BCES01007 (Europe) or BCAS25008 (Asia; all the same data; a folder with PS3_GAME, or a decrypted .iso), update 1.14 with a decrypted `USRDIR/EBOOT.elf` and both
 `patch_data_ps3_sp` and `_mp`, and the update's decrypted `added_data_ps3.psarc` (the update's versions of the multiplayer maps, for BOTZONE; required since 28 December 2026 at the user's wish: `Status::no_added_data`.
 The game itself still has its way without it, `k3_without_added_data`, so a file that vanishes later is no crash). Checked before the long build: the EBOOT's segments by SHA-256, the archive by its table (is it the
 game's, is it whole). K3XPC only reads these files and decrypts nothing.
@@ -78,3 +78,4 @@ scripts that are not needed are not there. Defender finds nothing in the folder 
 `KZ_LAUNCHER_SHOTS=DIR` draws off-screen, a PNG every two seconds; `KZ_LAUNCHER_KEYS="5:enter,330:esc"` presses keys; `KZ_SDK_ROOT`, `KZ_NO_UPDATE=1`, `KZ_KEEP_BUILD=1`, `KZ_LAUNCHER_COST=1`; for the updater `KZ_UPDATE_LIST`, `KZ_UPDATE_AS`, `KZ_UPDATE_FAIL_AT`.
 
 `build/pkgplay.sh INSTALL RUN` starts an installed package as a player does (Skip Launcher) up to the main menu; `build/cases.py` shows the launcher with a missing update, encrypted files and another game.
+- 1.0.2, 29 December 2026: the launcher of 1.0.1 updated itself from the public release (3 of 328 files new, all equal to the zip).

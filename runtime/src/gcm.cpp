@@ -347,6 +347,7 @@ HLE(cellGcmSetDisplayBuffer) { // (id, offset, pitch, width, height)
 }
 HLE(cellGcmSetFlipImmediate) { if (A32(0) > 7) RET(0x802100FF); flip_now = A32(0) + 1; RET(OK); }
 HLE(cellGcmSetFlipMode) { if (A32(0) != 1 && A32(0) != 2) kz_fatal(&ctx, "flip mode %u", A32(0)); flip_mode = A32(0); }
+HLE(cellGcmSetVBlankFrequency) { kz_log("vblank frequency %u", A32(0)); if (A32(0) != 1 && A32(0) != 2) kz_fatal(&ctx, "vblank frequency %u", A32(0)); RET(OK); } // 1 = 59.94 Hz, 2 = as the screen is read out (3D asks for that): the blanks come with the frames either way
 HLE(cellGcmSetFlipHandler) { h_flip = A32(0); }
 HLE(cellGcmSetVBlankHandler) { h_vblank = A32(0); }
 HLE(cellGcmSetUserHandler) { h_user = A32(0); }

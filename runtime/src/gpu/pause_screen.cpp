@@ -2,6 +2,7 @@
 // command queue only idles; on each idle tick (backend_tick) the picture goes to the screen again, some 60 times a second. It is put together once on the
 // CPU with GDI text and uploaded as an image; the present blit scales it to the window like any frame.
 #include "state.h"
+#include "../port_settings.h"
 #include "counter.h"
 #include "../gcm.h"
 #include "../port_text.h"
@@ -65,7 +66,7 @@ void flip_hidden() { // queue thread, backend_flip
         pre_upload(loading, &c, 1);
         if (const char* d = getenv("KZ_SHOT_DIR"); d && getenv("KZ_SHOT")) image_to_bmp(loading, (std::string(d) + "/loading.bmp").c_str()); // for tests, which have no window
     }
-    loading->last_batch = cur->id; image_use(loading, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, false); cur->present.src = loading; cur->present.rect = { { 0, 0 }, { loading->w, loading->h } }; cur->present.filter = true;  cur->present.scene = false;
+    loading->last_batch = cur->id; image_use(loading, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, false); cur->present.src = loading; cur->present.rect = { { 0, 0 }, { loading->w, loading->h } }; cur->present.twin = false; /* both eyes see the same */ cur->present.filter = true;  cur->present.scene = false;
 }
 void pause_tick() { // queue thread
     const int want = wanted.load();
@@ -77,7 +78,7 @@ void pause_tick() { // queue thread
         pre_upload(screen, &c, 1);
         if (const char* d = getenv("KZ_SHOT_DIR"); d && getenv("KZ_SHOT")) image_to_bmp(screen, (std::string(d) + "/pause.bmp").c_str()); // for tests, which have no window
     }
-    screen->last_batch = cur->id; image_use(screen, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, false); cur->present.src = screen; cur->present.rect = { { 0, 0 }, { screen->w, screen->h } }; cur->present.filter = true; wip_present(cur->present); hdr_present(cur->present); batch_submit();
+    screen->last_batch = cur->id; image_use(screen, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, false); cur->present.src = screen; cur->present.rect = { { 0, 0 }, { screen->w, screen->h } }; cur->present.stereo = stereo_layout(); cur->present.twin = false; cur->present.filter = true; wip_present(cur->present); hdr_present(cur->present); batch_submit();
 }
 }
 void rsx_pause_screen(int state, bool keyboard) { rsx::keys = keyboard; rsx::wanted = state; }

@@ -16,9 +16,9 @@
 // The copy K3XPC is made for: the disc with update 1.14 installed, whose decrypted EBOOT is the one built (its loaded segments' SHA-256)
 struct GameRequired { const char* title_id; const char* app_ver; const char* segments_sha256; };
 constexpr GameRequired kGameRequired{ "BCUS98234", "01.14", "ba0bb4d78c2fc3dd093e5db3612993ca3e28df0179261b2d0dd24b9b9d1834c4" };
-// The discs known to be this game. The USA one and the European one, whose data_ps3.psarc, EBOOT.elf and added data are byte for byte the same (28 December 2026, docs/STATUS.md). Any other disc of Killzone 3 runs as well when its own update holds this EBOOT: the EBOOT decides, not the title ID.
+// The discs known to be this game. The USA, the European and the Asian one: data_ps3.psarc, EBOOT.elf and added data are byte for byte the same (28 and 29 December 2026, docs/STATUS.md). Any other disc of Killzone 3 runs as well when its own update holds this EBOOT: the EBOOT decides, not the title ID.
 struct GameVersion { const char* title_id; const wchar_t* region; bool tested, alike; };
-constexpr GameVersion kGameVersions[] = { { "BCUS98234", L"USA", true, true }, { "BCES01007", L"Europe", true, true } };
+constexpr GameVersion kGameVersions[] = { { "BCUS98234", L"USA", true, true }, { "BCES01007", L"Europe", true, true }, { "BCAS25008", L"Asia", true, true } };
 // What update 1.14 brings besides its EBOOT: patches of the disc's archive, for single player (USRDIR/patch_data_ps3_sp) and multiplayer (patch_data_ps3_mp). Its added_data_ps3.psarc.edat is encrypted
 // and optional: only with a decrypted copy (added_data_ps3.psarc) does BOTZONE get the update's versions of the maps.
 inline bool update_has_data(const std::filesystem::path& update) {

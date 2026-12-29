@@ -45,7 +45,13 @@ HLE(cellSysutilRegisterCallback) { // (slot, function, argument)
     if (A32(0) > 3) RET(0x8002B102); std::lock_guard g(lock); callbacks[A32(0)] = { A32(1), A32(2) }; RET(OK);
 }
 HLE(cellSysutilUnregisterCallback) { if (A32(0) > 3) RET(0x8002B102); std::lock_guard g(lock); callbacks[A32(0)] = {}; RET(OK); }
+// Tests only, KZ_STEREO=FILE: a 1 or 0 put into FILE turns the game's 3D on or off (4D2014, SetStereoscopic of its settings), as its menu does. docs/STEREO3D.md
+static void stereo_ask(PPUContext& ctx) {
+    static const char* file = getenv("KZ_STEREO"); if (!file) return; static int n, now = -1; if (++n % 30) return; int v = -1; if (FILE* f = fopen(file, "r")) { if (fscanf(f, "%d", &v) != 1) v = -1; fclose(f); }
+    const u32 set = ld32(P(0x15FCF80 + 0x77C)); if (v < 0 || v == now || !set) return; now = v; GuestFrame g(ctx, 16); ctx.r[3] = set; ctx.r[4] = (u64)v; kz_func_table[(0x4D2014 - kz_text_begin) / 4](ctx, (u8*)P(0)); kz_log("stereo: asked for %d, the game has %u", v, ld8(P(set + 0x119E8)));
+}
 HLE(cellSysutilCheckCallback) {
+    stereo_ask(ctx);
     for (;;) {
         Pending p; u32 fn[4], arg[4];
         { std::lock_guard g(lock); if (queue.empty()) break; p = queue.front(); queue.pop_front(); for (int i = 0; i < 4; i++) { fn[i] = callbacks[i].fn; arg[i] = callbacks[i].arg; } }

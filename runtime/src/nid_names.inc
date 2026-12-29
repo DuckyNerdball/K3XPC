@@ -178,6 +178,7 @@
 {0x51C9D62B, "cellGcmSetDebugOutputLevel"}, // cellGcmSys
 {0x9DC04436, "cellGcmBindZcull"}, // cellGcmSys
 {0xA41EF7E8, "cellGcmSetFlipHandler"}, // cellGcmSys
+{0xFFE0160E, "cellGcmSetVBlankFrequency"}, // cellGcmSys
 {0xA53D12AE, "cellGcmSetDisplayBuffer"}, // cellGcmSys
 {0xA75640E8, "cellGcmUnbindZcull"}, // cellGcmSys
 {0xA91B0402, "cellGcmSetVBlankHandler"}, // cellGcmSys

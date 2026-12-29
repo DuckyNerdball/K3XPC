@@ -184,7 +184,7 @@ bool game_build_run(GameBuild& b) {
     case EbootState::missing: return fail("EBOOT.elf cannot be read: " + b.eboot.string());
     case EbootState::encrypted: return fail("EBOOT is still encrypted (as on the disc). Decrypt it with your own tools to EBOOT.elf first.");
     case EbootState::not_elf: return fail("EBOOT.elf is not a PS3 executable");
-    case EbootState::other_copy: return fail("this EBOOT is not the one K3XPC is made for (Killzone 3, BCUS98234 or BCES01007, with update " + std::string(kGameRequired.app_ver) + " installed)");
+    case EbootState::other_copy: return fail("this EBOOT is not the one K3XPC is made for (Killzone 3, BCUS98234, BCES01007 or BCAS25008, with update " + std::string(kGameRequired.app_ver) + " installed)");
     case EbootState::ok: break;
     }
     wchar_t self_path[MAX_PATH]; GetModuleFileNameW(nullptr, self_path, MAX_PATH); const fs::path implib = T / "sdk/lib" / (fs::path(self_path).stem().wstring() + L".lib"); // the exe's own: the module imports from it by name

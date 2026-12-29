@@ -10,7 +10,7 @@ The whole campaign has been played through on K3XPC, from the first mission to t
 
 > The download contains nothing of the game: no code, no data, no pictures, no sound. You need your own copy of Killzone 3 and its update. K3XPC never decrypts anything.
 
-**[Download K3XPC 1.0.2](../../releases/latest)** · **[How to set it up (video)](https://youtu.be/4P264OBBNas)** · **[Showcase (video)](https://youtu.be/_-nyrqvrreQ)**
+**[Download K3XPC 1.0.3](../../releases/latest)** · **[How to set it up (video)](https://youtu.be/4P264OBBNas)** · **[Showcase (video)](https://youtu.be/_-nyrqvrreQ)**
 
 ## Screenshots
 
@@ -86,6 +86,7 @@ Graphics, display and controls are in PC SETTINGS, in the main menu and the paus
 - **Frame rate**: 30 to 120, your monitor's own, half of it, or uncapped.
 - **Cutscene frame rate**: the original 30 fps, or as high as the game.
 - **HDR** for HDR screens, with its own brightness. Off at first.
+- **Stereoscopic 3D**, the game's own, for 3D TVs, projectors and headsets: side by side or top and bottom. Off at first; main menu > OPTIONS > SET UP 3D TV.
 - **FPS counter**, simple or detailed.
 - Window, borderless or fullscreen.
 
@@ -103,7 +104,7 @@ Graphics, display and controls are in PC SETTINGS, in the main menu and the paus
 ## What you need
 
 - Windows 10 or 11 (64-bit), a graphics card with Vulkan and a current driver, a processor with AVX2 (2013 or newer), about 1.5 GB of free space plus your game files.
-- Your own Killzone 3 disc: **USA (BCUS98234)** or **Europe (BCES01007)**, as a folder with PS3_GAME or a decrypted .iso.
+- Your own Killzone 3 disc: **USA (BCUS98234)**, **Europe (BCES01007)** or **Asia (BCAS25008)**, as a folder with PS3_GAME or a decrypted .iso.
 - **Update 1.14**, extracted, with two files decrypted:
 
 | Decrypt this | Save it as |
@@ -142,7 +143,7 @@ Windows may say it doesn't know K3XPC ("Windows protected your PC"). It is a new
 - **Windows only.** There is no Linux or Steam Deck version.
 - **PS3 controllers and PlayStation Move** are not supported.
 - **Tested on three PCs**: one with NVIDIA, one with AMD and a ROG Ally. Intel graphics have not been tried.
-- **The European version** has been tested less than the USA one, and European map packs have not been tried.
+- **The European and Asian versions** have been tested less than the USA one, and their map packs have not been tried.
 - **5.1 and 7.1 sound** is there, but has not been tried on real speakers.
 
 ## Something looks wrong?

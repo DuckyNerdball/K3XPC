@@ -71,7 +71,7 @@ void hdr_blend(u32& blend, Surface* target, bool finishes) { // for each draw on
 bool hdr_scene(Surface* shown) { const bool is = shown && shown == scene; scene = nullptr; return is; } // at the flip: a menu, a film or a loading screen has no scene
 void hdr_present(Present& p) { // queue thread, once the picture and what lies over it are chosen; the screen gets the picture as always unless p.hdr is set
     if (!p.src || !wanted() || !hdr_listed) { p.scene = false; return; } static VkPipeline pipe = VK_NULL_HANDLE; if (!pipe) { TargetKey t; t.color[0] = (u16)VK_FORMAT_A2B10G10R10_UNORM_PACK32; pipe = util_pipeline(U_HDR, t, 15, false, 0); }
-    p.hdr = true; p.hdr_pipe = pipe; p.white = (float)hdr_white(); p.peak = (float)hdr_peak(); p.hdr_page = p.overlay || p.mark[0] || p.mark[1] || !p.over.empty(); if (p.hdr_page) return; // copied to the page
+    p.hdr = true; p.hdr_pipe = pipe; p.white = (float)hdr_white(); p.peak = (float)hdr_peak(); p.hdr_page = p.stereo || p.overlay || p.mark[0] || p.mark[1] || !p.over.empty(); if (p.hdr_page) return; // copied to the page
     SamplerKey sk; image_use(p.src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, false); TexBind tb{ image_view(p.src, VK_IMAGE_VIEW_TYPE_2D, p.src->fmt, VK_IMAGE_ASPECT_COLOR_BIT), sampler_get(sk), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, p.src->uid }; p.hdr_set = texture_set(&tb, 1);
 }
 }

@@ -267,6 +267,14 @@ static bool k3_settings(std::string& s, int title, const std::vector<int>& which
     return true;
 }
 static bool k3_disp(std::string& s) { return k3_settings(s, -5, { GFX_DISPLAY, GFX_ASPECT, GFX_RESOLUTION, GFX_FPS, GFX_CUT_FPS, GFX_COUNTER, GFX_HDR, GFX_HDR_WHITE, GFX_HDR_PEAK, GFX_FOV, GFX_WEAPON_FOV, GFX_AIM_FOV }); }
+// OPTIONS > SET UP 3D TV is the game's own page and works as on the console: VIEW IN 3D (main menu only) and 3D DEPTH, which it keeps in the player's profile. Ours is the row below: how the two eyes go to the screen
+static bool k3_3d(std::string& s) {
+    const std::string R = std::to_string(GFX_3D_FORMAT), end = "100%</selectitem>"; const size_t i = s.find(end), j = i == s.npos ? i : s.find("</select>", i); if (j == s.npos) return false;
+    s.insert(j + 9, nl + "\t\t\t<select id=\"row_" + R + "\" label=\"\" onchange=\"script(settingscript, SetFormat)\"><selectitem id=\"val_" + R + "_0\" value=\"0\">.</selectitem><selectitem id=\"val_" + R + "_1\" value=\"1\">.</selectitem></select>");
+    const std::string on = "function OnPageOn()"; const size_t k = s.find(on); if (k == s.npos) return false; std::string f = k3_lang_function() + "function SetFormat(e)" + nl + "ceTrace(\"PORTZ" + R + "=\" .. e:GetSender():GetValue())" + nl + "end" + nl + on + nl + "PortLang()" + nl + "gRoot:GetTag(\"row_" + R + "\"):SetAttribute(\"label\", ceTrace(\"PORTA" + R + "\"))" + nl;
+    for (const char* v : { "0", "1" }) f += "gRoot:GetTag(\"val_" + R + "_" + v + "\"):SetAttribute(\"text\", ceTrace(\"PORTB" + R + "=" + v + "\"))" + nl; f += "gRoot:GetTag(\"row_" + R + "\"):SetValue(ceTrace(\"PORTY" + R + "\"))" + nl;
+    s.replace(k, on.size(), f); return true;
+}
 static bool k3_gfx(std::string& s) { return k3_settings(s, -1, { GFX_SHADOWS, GFX_LOD, GFX_POST_RES, GFX_MOTION, GFX_DOF, GFX_BLOOM, GFX_LENS, GFX_GRAIN, GFX_COLOR, GFX_VIGNETTE, GFX_MLAA }); }
 // TROPHIES, in the main menu below PC SETTINGS: ALL TROPHIES, a row for each trophy of the set in the player's own files, and TROPHY OPTIONS, the switch.
 static bool k3_trophies(std::string& s) {
@@ -416,7 +424,7 @@ static bool k3_pause(std::string& s) { // OPTIONS of the pause menu: PC SETTINGS
         && replace_once(s, "\t<script id=\"settingscript\">" + nl + "<![CDATA[", "\t<script id=\"settingscript\">" + nl + "<![CDATA[" + nl + k3_lang_function() + "function OnPageOn()" + nl + "PortShow(\"ltm_port_pc\", PortLang())" + nl + "end" + nl);
 }
 static const Page pages_kz3[] = { { "/GUM/LOGO.GUM", "/GUM/LOGO.GUM", "", k3_logo }, { "/GUM/PREINTRO.GUM", "/GUM/PREINTRO.GUM", "", k3_story }, { "/GUM/INTRO.GUM", "/GUM/INTRO.GUM", "", k3_first }, { "/GUM/EPILEPSYWARNING.GUM", "/GUM/EPILEPSYWARNING.GUM", "", k3_notice }, { "/GUM/HEALTHWARNING.GUM", "/GUM/HEALTHWARNING.GUM", "", k3_notice }, { "/GUM/TITLESCREEN.GUM", "/GUM/TITLESCREEN.GUM", "", k3_title }, { "/COMMON/LOADING.GUM", "/COMMON/LOADING.GUM", "", k3_film_loading }, { "/COMMON/MOVIEMENU.GUM", "/COMMON/MOVIEMENU.GUM", "", k3_film_scene }, { "/COMMON/DEBUGOPTIONS.GUM", "/COMMON/DEBUGOPTIONS.GUM", "", k3_keys }, { "/GUM/MAINMENU.GUM", "/GUM/MAINMENU.GUM", "", k3_main }, { "/GUM/CAMPAIGN/CAMPAIGNOPTIONS.GUM", "/GUM/CAMPAIGN/CAMPAIGNOPTIONS.GUM", "", k3_campaign_pause }, { "/INGAME/OPTIONS.GUM", "/INGAME/OPTIONS.GUM", "", k3_match_pause }, { "/INGAME/SPAWNSELECT.GUM", "/INGAME/SPAWNSELECT.GUM", "", k3_spawn }, { "/CONNECT/NETWORKERROR.GUM", "/CONNECT/NETWORKERROR.GUM", "", k3_neterror }, { "/CAMPAIGN/CAMPAIGNSETTINGS.GUM", "/CAMPAIGN/CAMPAIGNSETTINGS.GUM", "", k3_pause },
-    { "/COOP/OLD_CREATEGAME.GUM", "/COOP/OLD_CREATEGAME.GUM", "", k3_pc }, { "/COOP/OLD_JOINGAME.GUM", "/COOP/OLD_JOINGAME.GUM", "", k3_gfx }, { "/CAMPAIGN/CAMPAIGNTESTLEVELS.GUM", "/CAMPAIGN/CAMPAIGNTESTLEVELS.GUM", "", k3_pad }, { "/MULTIPLAYER/CHEATS.GUM", "/MULTIPLAYER/CHEATS.GUM", "", k3_disp },
+    { "/COOP/OLD_CREATEGAME.GUM", "/COOP/OLD_CREATEGAME.GUM", "", k3_pc }, { "/COOP/OLD_JOINGAME.GUM", "/COOP/OLD_JOINGAME.GUM", "", k3_gfx }, { "/CAMPAIGN/CAMPAIGNTESTLEVELS.GUM", "/CAMPAIGN/CAMPAIGNTESTLEVELS.GUM", "", k3_pad }, { "/COMMON/3DSETTINGS.GUM", "/COMMON/3DSETTINGS.GUM", "", k3_3d }, { "/MULTIPLAYER/CHEATS.GUM", "/MULTIPLAYER/CHEATS.GUM", "", k3_disp },
     { "/PREVIEW/COVERSCREEN.GUM", "/PREVIEW/COVERSCREEN.GUM", "", k3_trophies }, { "/PREVIEW/PLAYFOOTAGE.GUM", "/PREVIEW/PLAYFOOTAGE.GUM", "", k3_trophy_list }, { "/PREVIEW/TROPHYCHECK.GUM", "/PREVIEW/TROPHYCHECK.GUM", "", k3_trophy_options } };
 // The package is a dump of objects: a table with the size of each, then the objects. A page is {size of what follows, text}, the text {FE, 16-bit length, bytes}.
 static bool edit_package(std::vector<u8>& d, const Page& what, size_t blanks) {

@@ -13,6 +13,8 @@
 #include "../gcm.h"
 #include "../runtime.h"
 #include "../port_settings.h"
+#include "../kbm.h"
+#include "../kbm_state.h"
 #include "../port_text.h"
 #include "../trophy.h"
 #include "../trophy_rows.h"
@@ -110,6 +112,15 @@ static void upload(Image*& img, const Picture& p) {
     cmd_fn([=](VkCommandBuffer cb) { vkCmdCopyBufferToImage(cb, ring.b, i, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c); }); image_use(img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, false);
 }
 static VkDescriptorSet use(Image* img) { SamplerKey sk; sk.min = sk.mag = 0; TexBind tb{ image_view(img, VK_IMAGE_VIEW_TYPE_2D, img->fmt, VK_IMAGE_ASPECT_COLOR_BIT), sampler_get(sk), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, img->uid }; img->last_batch = cur->id; return texture_set(&tb, 1); }
+// ---- the menus' pointer while the game's 3D is on: Windows would show it to one eye only, so it is laid over the picture like the rest here. Gone when the mouse has rested for a while
+static std::mutex pointer_lock; static Picture pointer; static float pointer_hot; static std::atomic<u32> pointer_serial{ 0 };
+void pointer_picture(const u32* px, u32 size, float hot) { std::lock_guard g(pointer_lock); pointer.w = pointer.h = size; pointer.px.assign((const u8*)px, (const u8*)px + (size_t)size * size * 4); pointer_hot = hot; pointer_serial++; }
+static void pointer_present(Present& p, u64 now) {
+    static Image* img = nullptr; static u32 have = 0, moves = 0; static u64 moved = 0; static float hot = 0; if (!p.stereo) return; if (const u32 m = cursor_moves; m != moves) { moves = m; moved = now; }
+    if (!moved || now - moved > 5000000000ull || !kz3_menu_visible() || kz3_in_game()) return; const float k = page_scale(); if (k <= 0) return;
+    if (const u32 s = pointer_serial; s != have) { std::lock_guard g(pointer_lock); have = s; hot = pointer_hot; upload(img, pointer); }
+    if (img) p.over.push_back({ use(img), true, cursor_x - hot / k, cursor_y - hot / k, (float)img->w, (float)img->h, -4000, -4000, 8000, 8000, 0, 0, 0 });
+}
 void trophies_present(Present& p) {
     static VkPipeline pipe = VK_NULL_HANDLE; if (!pipe) { TargetKey t; t.color[0] = (u16)VK_FORMAT_B8G8R8A8_UNORM; pipe = util_pipeline(U_OVERLAY, t, 15, false, 0); std::thread(toast_painter).detach(); } // at the first frame, so that no pop-up has to wait for it
     p.overlay_pipe = pipe; static Image* ti = nullptr, * si = nullptr;
@@ -131,6 +142,7 @@ void trophies_present(Present& p) {
             const double a = t < COME ? 1 - t / COME : t > COME + STAY ? (t - COME - STAY) / LEAVE : 0, away = t < COME ? a * a * a : a * a; // how far it is out
             p.over.push_back({ use(ti), false, (float)(away * ti->w * .6), 0, (float)ti->w, (float)ti->h, 0, 0, 0, 0, 0, 0, (float)std::min(1.0, away * 1.2) }); }
     }
+    pointer_present(p, now);
 }
 }
 void trophy_rows_set(const std::vector<TrophyRow>& r) { std::lock_guard g(rsx::rows_lock); rsx::rows = r; rsx::rows_at = gcm_time_ns(); }

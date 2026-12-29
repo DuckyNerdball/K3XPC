@@ -1,4 +1,4 @@
-K3XPC source code (1.0.2, 29 December 2026)
+K3XPC source code (1.0.3, 29 December 2026)
 
 What is here: everything written for the port, as it builds.
   runtime/    the runtime, renderer, launcher and input (runtime/src), the game module's side (runtime/game), headers, icon
@@ -10,7 +10,7 @@ What is here: everything written for the port, as it builds.
 K3XPC began as a copy of K2XPC, the Killzone 2 port, so some files and names (kz2.exe, k2xpc_game.dll) and some of the notes still
 carry Killzone 2's.
 
-To build it: docs/BUILD.md, "From this source to K3XPC.exe". To only play, take K3XPC-1.0.2.zip instead.
+To build it: docs/BUILD.md, "From this source to K3XPC.exe". To only play, take K3XPC-1.0.3.zip instead.
 
 What is not here, on purpose:
   generated/  the code the recompilers translate from your EBOOT: made again from your own copy

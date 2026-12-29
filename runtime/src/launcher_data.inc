@@ -135,7 +135,7 @@ Picked pick(const std::vector<fs::path>& folders, const std::string& disc_id) {
 const char* const kDataFolderNote =
     "Put your own copy of Killzone 3 in this folder, in folders of any name:\r\n"
     "\r\n"
-    "  1. The game: the disc copied to your PC, the folder that holds PS3_GAME (USA BCUS98234 or Europe BCES01007).\r\n"
+    "  1. The game: the disc copied to your PC, the folder that holds PS3_GAME (USA BCUS98234, Europe BCES01007 or Asia BCAS25008).\r\n"
     "     A decrypted .iso of the disc works too. Leave it as it is, K3XPC reads the game from it.\r\n"
     "  2. Update 1.14, extracted (a folder with PARAM.SFO and USRDIR), with its EBOOT decrypted and saved as USRDIR\\EBOOT.elf.\r\n"
     "     Its folders patch_data_ps3_sp and patch_data_ps3_mp must be in USRDIR too. K3XPC does not decrypt anything.\r\n"

@@ -1,6 +1,6 @@
 Put your own copy of Killzone 3 in this folder, in folders of any name:
 
-  1. The game: the disc copied to your PC, the folder that holds PS3_GAME (USA BCUS98234 or Europe BCES01007).
+  1. The game: the disc copied to your PC, the folder that holds PS3_GAME (USA BCUS98234, Europe BCES01007 or Asia BCAS25008).
      A decrypted .iso of the disc works too. Leave it as it is, K3XPC reads the game from it.
   2. Update 1.14, extracted (a folder with PARAM.SFO and USRDIR), with its EBOOT decrypted and saved as USRDIR\EBOOT.elf.
      Its folders patch_data_ps3_sp and patch_data_ps3_mp must be in USRDIR too. K3XPC does not decrypt anything.

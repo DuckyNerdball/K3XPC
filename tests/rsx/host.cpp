@@ -55,3 +55,4 @@ int gfx_get(int) { return 0; }
 u64 fs_archive_quiet_ms() { return ~0ull; }
 std::filesystem::path fs_dlc(int) { return {}; } // no map packs in the tests
 bool movie_start_films() { return false; } double cpu_late() { return 0; } unsigned long long thread_main_cycles() { return 0; } // for warm.cpp and the long frames of state.cpp
+int stereo_layout() { return 0; } bool kz3_menu_visible() { return false; } bool kz3_in_game() { return false; } // the game's 3D and its pointer
