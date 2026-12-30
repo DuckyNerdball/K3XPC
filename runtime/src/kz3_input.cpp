@@ -1,5 +1,6 @@
 // Keyboard and mouse in Killzone 3 1.14, as in K2XPC (docs/INPUT_KZ3.md, "Keyboard and mouse"): nothing passes through a controller. The engine's joystick object is asked in a handful of
 // functions "is this action down", "where does the player walk", "how far does the view turn", and those are answered from the keys and from the raw mouse counts (kbm.cpp).
+#include "cheats.h"
 #include "kbm_state.h"
 #include "hands.h"
 #include "hle.h"
@@ -353,6 +354,7 @@ HOOK(0069DAB8) {
     if (static const char* weak = getenv("KZ_TEST_WEAK"); weak) { // tests only, in a match (there the states begin with the health that is left): the player never has more than this, so that the next hit ends his life
         static const float most = (float)atof(weak); if (const u32 who = ld32(P((u32)ctx.r[3] + 0x20)); mem_ok(who)) if (const u32 d = ld32(P(who + 0x104)); mem_ok(d)) { const u32 n = ld32(P(d + 0x44)), st = ld32(P(d + 0x48));
             if (n <= 64 && mem_ok(st)) for (u32 i = 0; i < n; i++) if (const float h = ldf(st + i * 0x70); h > most && h < 1000) stf(st + i * 0x70, most); } }
+    cheats_soldier(ctx, base, ld32(P((u32)ctx.r[3] + 0x20)));
     const u32 self = (u32)ctx.r[3], at = kz3_split() ? joystick_of(ctx, base, ld32(P(self + 0x20))) : player_at, user = kz3_split() ? user_of(at) : 0, pr = profile() ? profile() + user * PLAYER : 0; const bool mouse = pr && (kz3_split() ? keys_play(at) : kbm_active()); Joy* j = joy(at); if (j && !toggle_sprint && j->st[A_SPRINT] == 2) P(self + 0x40A)[0] = 0;
     const bool pad = !mouse && pr && pad_custom() && user == pad_user(), own = mouse || pad; if (pad && !pad_sprint_toggle()) if (const int b = pad_button(F_SPRINT); b >= 0 && at && ld32(P(at + 4 + b * 4)) == 2) P(self + 0x40A)[0] = 0; // let go in this tick
     struct Now { u32 was; Now(u32 s) : was(soldier_now) { soldier_now = s; } ~Now() { soldier_now = was; } } soldier_g(self);

@@ -55,6 +55,7 @@ GuestThread* thread_self();
 GuestThread* thread_find(u64 id);
 GuestThread* thread_new(u32 opd, u64 arg, s32 prio, u32 stack_size, const char* name, bool joinable);
 void thread_start(GuestThread* t);
+void memory_log(); // what the PC has and what is left
 [[noreturn]] void thread_exit(u64 code);
 void profile_start();                           // profile.cpp: KZ_PROFILE
 void tls_configure(u32 image, u32 filesz, u32 memsz);

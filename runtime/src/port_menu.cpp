@@ -1,3 +1,4 @@
+#include "cheats.h"
 #include "pad_map.h"
 #include "port_menu.h"
 #define WIN32_LEAN_AND_MEAN
@@ -205,10 +206,10 @@ static const struct Page { const char* package, * file, * id; bool (*edit)(std::
 // ---- Killzone 3 (update 1.14). Its menu pages are plain text in the archive (INTERFACE/MENU/GUM/*.GUM: XML with Lua scripts), one for all
 // languages. Ours carry every row once per language; the script shows the player's (gPlayerProfile:GetLanguage()) and hides the rest, as the
 // game's own main menu hides entries with SetVisible. PC SETTINGS takes the place of a page the game has but never opens (COOP/OLD_CREATEGAME,
-// a cooperative lobby from before the final one), DISPLAY that of MULTIPLAYER/CHEATS (a developer's page), GRAPHICS that of COOP/OLD_JOINGAME, CONTROLLER that of CAMPAIGN/CAMPAIGNTESTLEVELS. Values are the game's own select rows, as on its display
+// a cooperative lobby from before the final one), DISPLAY that of MULTIPLAYER/CHEATS (a developer's page), GRAPHICS that of COOP/OLD_JOINGAME, CHEATS that of COMMON/DEBUGLOADINGHINTS, CONTROLLER that of CAMPAIGN/CAMPAIGNTESTLEVELS. Values are the game's own select rows, as on its display
 // settings page: SetValue as the page opens, onchange when the player changes one, which the port applies at once (ceTrace "PORTZ").
 static const char* const k3_lang[LANG_COUNT] = { "ENGLISH", "FRENCH", "ITALIAN", "GERMAN", "SPANISH", "DUTCH", "PORTUGUESE", "DANISH", "FINNISH", "NORWEGIAN", "POLISH", "SWEDISH", "RUSSIAN", "JAPANESE", "KOREAN", "CHINESE_TRADITIONAL", "ENGLISH_UK", "SPANISH_LA", "PORTUGUESE_LA", "TURKISH" };
-static const char* const k3_keys_page = "file:///common/debugoptions.gum", * const k3_pc_page = "file:///coop/old_creategame.gum", * const k3_gfx_page = "file:///coop/old_joingame.gum", * const k3_pad_page = "file:///campaign/campaigntestlevels.gum", * const k3_disp_page = "file:///multiplayer/cheats.gum";
+static const char* const k3_keys_page = "file:///common/debugoptions.gum", * const k3_pc_page = "file:///coop/old_creategame.gum", * const k3_gfx_page = "file:///coop/old_joingame.gum", * const k3_pad_page = "file:///campaign/campaigntestlevels.gum", * const k3_disp_page = "file:///multiplayer/cheats.gum", * const k3_cheat_page = "file:///common/debugloadinghints.gum";
 // TROPHIES, ALL TROPHIES and TROPHY OPTIONS take the place of three pages of the demo (GUM/PREVIEW), which the full game never opens
 static const char* const k3_tro_page = "file:///preview/coverscreen.gum", * const k3_all_page = "file:///preview/playfootage.gum", * const k3_opt_page = "file:///preview/trophycheck.gum";
 static std::string xml(const std::string& t) { std::string o; for (char c : t) { if (c == '&') o += "&amp;"; else if (c == '<') o += "&lt;"; else if (c == '>') o += "&gt;"; else if (c == '"') o += "&quot;"; else o += c; } return o; }
@@ -230,9 +231,9 @@ static std::string k3_page(const std::string& title, const std::string& list, co
         + "\t<panel class=\"safearea\" labelcancel=\"@key{menu_legend_back}\" oncancel=\"back()\" labelaccept=\"@key{menu_legend_select}\">" + nl + "\t\t@include{file:///hudelements/type2.gum}" + nl + title
         + "\t\t<list id=\"lst_port\" class=\"PEDS\">" + nl + list + "\t\t</list>" + nl + "\t</panel>" + nl + nl + "\t<script id=\"portscript\">" + nl + "<![CDATA[" + nl + k3_lang_function() + script + "]]>" + nl + "\t</script>" + nl + "</gum>" + nl;
 }
-static bool k3_pc(std::string& s) { // PC SETTINGS: DISPLAY, GRAPHICS, MOUSE AND KEYBOARD, CONTROLLER
-    s = k3_page(k3_titles("PC SETTINGS"), k3_items("ltm_port_disp", "DISPLAY", (std::string("open(") + k3_disp_page + ")").c_str(), "") + k3_items("ltm_port_gfx", "GRAPHICS", (std::string("open(") + k3_gfx_page + ")").c_str(), "") + k3_items("ltm_port_keys", "MOUSE AND KEYBOARD", (std::string("open(") + k3_keys_page + ")").c_str(), "") + k3_items("ltm_port_pad", "CONTROLLER", (std::string("open(") + k3_pad_page + ")").c_str(), ""),
-        "function OnPageOn()" + nl + "local n = PortLang()" + nl + "PortShow(\"txt_port_title\", n)" + nl + "PortShow(\"ltm_port_disp\", n)" + nl + "PortShow(\"ltm_port_gfx\", n)" + nl + "PortShow(\"ltm_port_keys\", n)" + nl + "PortShow(\"ltm_port_pad\", n)" + nl + "gRoot:SetFocus(ceTrace(\"PORTp\") .. n)" + nl + "end" + nl); // the list's first row is English, hidden in other languages
+static bool k3_pc(std::string& s) { // PC SETTINGS: DISPLAY, GRAPHICS, MOUSE AND KEYBOARD, CONTROLLER, CHEATS
+    s = k3_page(k3_titles("PC SETTINGS"), k3_items("ltm_port_disp", "DISPLAY", (std::string("open(") + k3_disp_page + ")").c_str(), "") + k3_items("ltm_port_gfx", "GRAPHICS", (std::string("open(") + k3_gfx_page + ")").c_str(), "") + k3_items("ltm_port_keys", "MOUSE AND KEYBOARD", (std::string("open(") + k3_keys_page + ")").c_str(), "") + k3_items("ltm_port_pad", "CONTROLLER", (std::string("open(") + k3_pad_page + ")").c_str(), "") + k3_items("ltm_port_cheat", "CHEATS", (std::string("open(") + k3_cheat_page + ")").c_str(), ""),
+        "function OnPageOn()" + nl + "local n = PortLang()" + nl + "PortShow(\"txt_port_title\", n)" + nl + "PortShow(\"ltm_port_disp\", n)" + nl + "PortShow(\"ltm_port_gfx\", n)" + nl + "PortShow(\"ltm_port_keys\", n)" + nl + "PortShow(\"ltm_port_pad\", n)" + nl + "PortShow(\"ltm_port_cheat\", n)" + nl + "gRoot:SetFocus(ceTrace(\"PORTp\") .. n)" + nl + "end" + nl); // the list's first row is English, hidden in other languages
     return true;
 }
 // DISPLAY, GRAPHICS and CONTROLLER: one set of rows, whose words the script asks for in the player's language ("PORTA" the name of a row, "PORTB" a value of it). An angle is a slider as on MOUSE AND KEYBOARD:
@@ -244,9 +245,9 @@ static bool k3_settings(std::string& s, int title, const std::vector<int>& which
             rows += "\t\t\t<select id=\"row_" + R + "\" label=\"\" width=\"650\" optionwidth=\"250\" onchange=\"script(portscript, Move" + R + ")\"><selectitem id=\"sa_" + R + "\" value=\"0\">.</selectitem><selectitem id=\"sb_" + R + "\" value=\"1\" selected=\"true\">.</selectitem><selectitem id=\"sc_" + R + "\" value=\"2\">.</selectitem></select>" + nl;
             add(show, "v = ceTrace(\"PORTT" + R + "\")"); for (const char* c : { "sa_", "sb_", "sc_" }) add(show, std::string("gRoot:GetTag(\"") + c + R + "\"):SetAttribute(\"text\", v)"); add(show, "gRoot:GetTag(\"row_" + R + "\"):SetValue(\"1\")");
         } else if (const int bar = gfx_bar(r); bar >= 0) { angles = true;
-            rows += "\t\t\t<select id=\"row_" + R + "\" label=\"\" width=\"650\" optionwidth=\"" + (r == GFX_LOD ? "250" : "170") + "\" onchange=\"script(portscript, Move" + R + ")\"><selectitem id=\"sa_" + R + "\" value=\"0\">.</selectitem><selectitem id=\"sb_" + R + "\" value=\"1\" selected=\"true\">.</selectitem><selectitem id=\"sc_" + R + "\" value=\"2\">.</selectitem></select>" + nl
+            rows += "\t\t\t<select id=\"row_" + R + "\" label=\"\" width=\"650\" optionwidth=\"" + (gfx_bar_list(r) ? "250" : "170") + "\" onchange=\"script(portscript, Move" + R + ")\"><selectitem id=\"sa_" + R + "\" value=\"0\">.</selectitem><selectitem id=\"sb_" + R + "\" value=\"1\" selected=\"true\">.</selectitem><selectitem id=\"sc_" + R + "\" value=\"2\">.</selectitem></select>" + nl
                 + "\t\t\t<progressbar id=\"bar_" + R + "\" currentvalue=\"0\" minvalue=\"0\" maxvalue=\"100\" step=\"0\" width=\"" + std::to_string(KZ3_BAR + SLIDE_COUNT + bar) + "\" showvalue=\"false\"/>" + nl;
-            add(show, "v = ceTrace(\"PORT" + std::string(r == GFX_LOD ? "T" : "Y") + R + "\")"); for (const char* c : { "sa_", "sb_", "sc_" }) add(show, std::string("gRoot:GetTag(\"") + c + R + "\"):SetAttribute(\"text\", v)");
+            add(show, "v = ceTrace(\"PORT" + std::string(gfx_bar_list(r) ? "T" : "Y") + R + "\")"); for (const char* c : { "sa_", "sb_", "sc_" }) add(show, std::string("gRoot:GetTag(\"") + c + R + "\"):SetAttribute(\"text\", v)");
             add(show, "gRoot:GetTag(\"row_" + R + "\"):SetValue(\"1\")"); add(show, "gRoot:GetTag(\"bar_" + R + "\"):SetValue(\"\" .. (100 * ceTrace(\"PORTb" + R + "\")))");
             if (r == GFX_AIM_FOV) { rows += std::string("\t\t\t<listitem id=\"row_reset\" label=\"\" width=\"650\" onaccept=\"script(portscript, Reset)\"/>") + nl; add(labels, "gRoot:GetTag(\"row_reset\"):SetAttribute(\"label\", ceTrace(\"PORTA-3\"))"); }
         } else {
@@ -265,7 +266,7 @@ static bool k3_settings(std::string& s, int title, const std::vector<int>& which
         + (angles ? std::string("\t<timer id=\"timer\" reset-on-input=\"false\" countdown=\"100\" on-timer-end=\"script(portscript, OnTimer)\"/>") + nl : std::string()) + "\t<script id=\"portscript\">" + nl + "<![CDATA[" + nl + k3_lang_function() + f + "]]>" + nl + "\t</script>" + nl + "</gum>" + nl;
     return true;
 }
-static bool k3_disp(std::string& s) { return k3_settings(s, -5, { GFX_DISPLAY, GFX_ASPECT, GFX_RESOLUTION, GFX_FPS, GFX_CUT_FPS, GFX_COUNTER, GFX_HDR, GFX_HDR_WHITE, GFX_HDR_PEAK, GFX_FOV, GFX_WEAPON_FOV, GFX_AIM_FOV }); }
+static bool k3_disp(std::string& s) { return k3_settings(s, -5, { GFX_DISPLAY, GFX_ASPECT, GFX_RESOLUTION, GFX_FPS, GFX_CUT_FPS, GFX_COUNTER, GFX_SATURATION, GFX_HDR, GFX_HDR_WHITE, GFX_HDR_PEAK, GFX_FOV, GFX_WEAPON_FOV, GFX_AIM_FOV }); }
 // OPTIONS > SET UP 3D TV is the game's own page and works as on the console: VIEW IN 3D (main menu only) and 3D DEPTH, which it keeps in the player's profile. Ours is the row below: how the two eyes go to the screen
 static bool k3_3d(std::string& s) {
     const std::string R = std::to_string(GFX_3D_FORMAT), end = "100%</selectitem>"; const size_t i = s.find(end), j = i == s.npos ? i : s.find("</select>", i); if (j == s.npos) return false;
@@ -273,6 +274,11 @@ static bool k3_3d(std::string& s) {
     const std::string on = "function OnPageOn()"; const size_t k = s.find(on); if (k == s.npos) return false; std::string f = k3_lang_function() + "function SetFormat(e)" + nl + "ceTrace(\"PORTZ" + R + "=\" .. e:GetSender():GetValue())" + nl + "end" + nl + on + nl + "PortLang()" + nl + "gRoot:GetTag(\"row_" + R + "\"):SetAttribute(\"label\", ceTrace(\"PORTA" + R + "\"))" + nl;
     for (const char* v : { "0", "1" }) f += "gRoot:GetTag(\"val_" + R + "_" + v + "\"):SetAttribute(\"text\", ceTrace(\"PORTB" + R + "=" + v + "\"))" + nl; f += "gRoot:GetTag(\"row_" + R + "\"):SetValue(ceTrace(\"PORTY" + R + "\"))" + nl;
     s.replace(k, on.size(), f); return true;
+}
+// CHEATS (cheats.h). The unlocks are about what the main menu offers: while a level runs their rows are hidden
+static bool k3_cheats(std::string& s) {
+    if (!k3_settings(s, -7, { GFX_AMMO, GFX_GRENADES, GFX_GOD, GFX_CROSSHAIR, GFX_LEVELS, GFX_ELITE })) return false; std::string hide = "if ceTrace(\"PORTg\") then" + nl;
+    for (int r : { GFX_LEVELS, GFX_ELITE }) hide += "gRoot:GetTag(\"row_" + std::to_string(r) + "\"):SetVisible(false)" + nl; return replace_once(s, "PortLang()" + nl + "gRoot", "PortLang()" + nl + hide + "end" + nl + "gRoot");
 }
 static bool k3_gfx(std::string& s) { return k3_settings(s, -1, { GFX_SHADOWS, GFX_LOD, GFX_POST_RES, GFX_MOTION, GFX_DOF, GFX_BLOOM, GFX_LENS, GFX_GRAIN, GFX_COLOR, GFX_VIGNETTE, GFX_MLAA }); }
 // TROPHIES, in the main menu below PC SETTINGS: ALL TROPHIES, a row for each trophy of the set in the player's own files, and TROPHY OPTIONS, the switch.
@@ -309,10 +315,10 @@ static const char* const k3_servers = "Killzone 3's online servers have been shu
 static bool k3_neterror(std::string& s) {
     return replace_once(s, "function OnPageOn()" + nl, k3_lang_function() + "function OnPageOn()" + nl + "PortGamePageOn()" + nl + "PortLang()" + nl + "gRoot:GetTag(\"txt_errormsg\"):SetValue(ceTrace(\"PORTA-4\"))" + nl + "gRoot:GetTag(\"txt_errorcode\"):SetValue(\" \")" + nl + "end" + nl + "function PortGamePageOn()" + nl);
 }
-// CONTROLLER: VIBRATION, and below it CUSTOM CONTROLS (pad_map.h), row by row as pad_map.cpp has them. A value or a slider is a select of three values that all say the same, and going to the first or the last is a step; a row that is pressed
+// CONTROLLER: VIBRATION, the dead zones of the sticks, and below them CUSTOM CONTROLS (pad_map.h), row by row as pad_map.cpp has them. A value or a slider is a select of three values that all say the same, and going to the first or the last is a step; a row that is pressed
 // has one value, and accept is the press. The script speaks through "PORTw": L label, V value, S where a slider's bar stands, P press, + and - a step.
 static bool k3_pad(std::string& s) {
-    if (!k3_settings(s, -2, { GFX_VIBRATION })) return false; std::string rows, show, labels, f; auto add = [&](std::string& to, const std::string& l) { to += l + nl; };
+    if (!k3_settings(s, -2, { GFX_VIBRATION, GFX_ZONE_LEFT, GFX_ZONE_RIGHT })) return false; std::string rows, show, labels, f; auto add = [&](std::string& to, const std::string& l) { to += l + nl; };
     const auto group = [&](std::string& to, auto is, std::initializer_list<const char*> body) { for (int r = 0; r < pad_rows(); r++) if (is(r)) { int e = r; while (e + 1 < pad_rows() && is(e + 1)) e++; add(to, "for r = " + std::to_string(r) + ", " + std::to_string(e) + " do"); for (const char* l : body) add(to, l); add(to, "end"); r = e; } };
     for (int r = 0; r < pad_rows(); r++) { const std::string R = std::to_string(r); const int kind = pad_row_kind(r);
         if (kind == PK_PRESS) { rows += "\t\t\t<select id=\"pad_" + R + "\" label=\"\" width=\"650\" optionwidth=\"250\" onaccept=\"script(portscript, PadPress)\"><selectitem id=\"padv_" + R + "\" value=\"" + R + "\">.</selectitem></select>" + nl; continue; }
@@ -424,7 +430,7 @@ static bool k3_pause(std::string& s) { // OPTIONS of the pause menu: PC SETTINGS
         && replace_once(s, "\t<script id=\"settingscript\">" + nl + "<![CDATA[", "\t<script id=\"settingscript\">" + nl + "<![CDATA[" + nl + k3_lang_function() + "function OnPageOn()" + nl + "PortShow(\"ltm_port_pc\", PortLang())" + nl + "end" + nl);
 }
 static const Page pages_kz3[] = { { "/GUM/LOGO.GUM", "/GUM/LOGO.GUM", "", k3_logo }, { "/GUM/PREINTRO.GUM", "/GUM/PREINTRO.GUM", "", k3_story }, { "/GUM/INTRO.GUM", "/GUM/INTRO.GUM", "", k3_first }, { "/GUM/EPILEPSYWARNING.GUM", "/GUM/EPILEPSYWARNING.GUM", "", k3_notice }, { "/GUM/HEALTHWARNING.GUM", "/GUM/HEALTHWARNING.GUM", "", k3_notice }, { "/GUM/TITLESCREEN.GUM", "/GUM/TITLESCREEN.GUM", "", k3_title }, { "/COMMON/LOADING.GUM", "/COMMON/LOADING.GUM", "", k3_film_loading }, { "/COMMON/MOVIEMENU.GUM", "/COMMON/MOVIEMENU.GUM", "", k3_film_scene }, { "/COMMON/DEBUGOPTIONS.GUM", "/COMMON/DEBUGOPTIONS.GUM", "", k3_keys }, { "/GUM/MAINMENU.GUM", "/GUM/MAINMENU.GUM", "", k3_main }, { "/GUM/CAMPAIGN/CAMPAIGNOPTIONS.GUM", "/GUM/CAMPAIGN/CAMPAIGNOPTIONS.GUM", "", k3_campaign_pause }, { "/INGAME/OPTIONS.GUM", "/INGAME/OPTIONS.GUM", "", k3_match_pause }, { "/INGAME/SPAWNSELECT.GUM", "/INGAME/SPAWNSELECT.GUM", "", k3_spawn }, { "/CONNECT/NETWORKERROR.GUM", "/CONNECT/NETWORKERROR.GUM", "", k3_neterror }, { "/CAMPAIGN/CAMPAIGNSETTINGS.GUM", "/CAMPAIGN/CAMPAIGNSETTINGS.GUM", "", k3_pause },
-    { "/COOP/OLD_CREATEGAME.GUM", "/COOP/OLD_CREATEGAME.GUM", "", k3_pc }, { "/COOP/OLD_JOINGAME.GUM", "/COOP/OLD_JOINGAME.GUM", "", k3_gfx }, { "/CAMPAIGN/CAMPAIGNTESTLEVELS.GUM", "/CAMPAIGN/CAMPAIGNTESTLEVELS.GUM", "", k3_pad }, { "/COMMON/3DSETTINGS.GUM", "/COMMON/3DSETTINGS.GUM", "", k3_3d }, { "/MULTIPLAYER/CHEATS.GUM", "/MULTIPLAYER/CHEATS.GUM", "", k3_disp },
+    { "/COOP/OLD_CREATEGAME.GUM", "/COOP/OLD_CREATEGAME.GUM", "", k3_pc }, { "/COOP/OLD_JOINGAME.GUM", "/COOP/OLD_JOINGAME.GUM", "", k3_gfx }, { "/CAMPAIGN/CAMPAIGNTESTLEVELS.GUM", "/CAMPAIGN/CAMPAIGNTESTLEVELS.GUM", "", k3_pad }, { "/COMMON/3DSETTINGS.GUM", "/COMMON/3DSETTINGS.GUM", "", k3_3d }, { "/MULTIPLAYER/CHEATS.GUM", "/MULTIPLAYER/CHEATS.GUM", "", k3_disp }, { "/COMMON/DEBUGLOADINGHINTS.GUM", "/COMMON/DEBUGLOADINGHINTS.GUM", "", k3_cheats },
     { "/PREVIEW/COVERSCREEN.GUM", "/PREVIEW/COVERSCREEN.GUM", "", k3_trophies }, { "/PREVIEW/PLAYFOOTAGE.GUM", "/PREVIEW/PLAYFOOTAGE.GUM", "", k3_trophy_list }, { "/PREVIEW/TROPHYCHECK.GUM", "/PREVIEW/TROPHYCHECK.GUM", "", k3_trophy_options } };
 // The package is a dump of objects: a table with the size of each, then the objects. A page is {size of what follows, text}, the text {FE, 16-bit length, bytes}.
 static bool edit_package(std::vector<u8>& d, const Page& what, size_t blanks) {
@@ -553,13 +559,14 @@ static void trace_call(PPUContext& ctx, u8* base) { // "PORTK5": row 5 of the co
     switch (t[4]) {
     case 'p': text = std::string("ltm_port_") + pc_page + "_"; pc_page = "disp"; break; // PC SETTINGS opens, or comes back: the entry of the page that was open
     case 'm': in_match = t[5] == '1'; if (!in_match) trophy_rows_prepare(); /* the icons get ready behind the menu */ ctx.r[3] = 0; return; // the main menu, or the pages of a match (in_match, port_settings.h)
+    case 'g': if (cheats_playing()) text = "1"; break; // CHEATS: is it opened from a level
     case 'Q': sysutil_request_exit(); ctx.r[3] = 0; return; // QUIT TO DESKTOP, as closing the window does
     case 'L': text_lang_set(atoi(t + 5)); ctx.r[3] = 0; return; // the page's language (says_lang)
     case 'F': movie_can_skip(); ctx.r[3] = 0; return;      // the intro's timer ran out: X skips it now (edit_intro)
     case 'K': kbm_row_press(atoi(t + 5)); ctx.r[3] = 0; return; case 'S': if (t[5] >= '0' && t[5] < '0' + SLIDE_COUNT) kbm_slider(t[5] - '0', (float)atof(t + 6)); ctx.r[3] = 0; return; case 'G': gfx_step(atoi(t + 5), kbm_menu_side(true)); ctx.r[3] = 0; return; case 'R': gfx_default(); sliders_moved = kbm_now(); ctx.r[3] = 0; return; case 'T': text = gfx_value(atoi(t + 5)); break;
     case 'P': text = kbm_active() ? "1" : pad_xbox_prompts() ? "2" : "0"; break; // used last: keyboard or mouse, an Xbox controller, any other
     case 'C': case 'D': case 'X': ctx.r[3] = state; ctx.r[4] = t[4] == 'C' ? (int)kbm_rows_changed() | (int)pad_rows_changed() : t[4] == 'X' ? gfx_cut_warning() : kbm_menu_side(false) != 0; call(push_bool); ctx.r[3] = 1; return; // X: CUTSCENE FRAME RATE became UNLOCKED
-    case 'A': { const int r = atoi(t + 5); if (r == -2) pc_page = "pad"; if (r == -1) pc_page = "gfx"; if (r == -6) tro_page = "topt"; text = tr(r == -6 ? "TROPHY OPTIONS" : r == -5 ? "DISPLAY" : r == -1 ? "GRAPHICS" : r == -2 ? "CONTROLLER" : r == -3 ? "SET FOV TO DEFAULT" : r == -4 ? k3_servers : gfx_label(r)); break; } case 'B': { const char* eq = strchr(t + 5, '='); if (eq) text = gfx_text(atoi(t + 5), atoi(eq + 1), -1); break; } // k3_settings: the words
+    case 'A': { const int r = atoi(t + 5); if (r == -2) pc_page = "pad"; if (r == -1) pc_page = "gfx"; if (r == -7) pc_page = "cheat"; if (r == -6) tro_page = "topt"; text = tr(r == -7 ? "CHEATS" : r == -6 ? "TROPHY OPTIONS" : r == -5 ? "DISPLAY" : r == -1 ? "GRAPHICS" : r == -2 ? "CONTROLLER" : r == -3 ? "SET FOV TO DEFAULT" : r == -4 ? k3_servers : gfx_label(r)); break; } case 'B': { const char* eq = strchr(t + 5, '='); if (eq) text = gfx_text(atoi(t + 5), atoi(eq + 1), -1); break; } // k3_settings: the words
     case 'b': { char b[16]; snprintf(b, 16, "%.6f", gfx_part(atoi(t + 5))); text = b; break; } case 'h': gfx_move(atoi(t + 5), strchr(t + 5, '-') ? -1 : 1); sliders_moved = kbm_now(); ctx.r[3] = 0; return; // an angle: where its bar stands, a step
     case 'U': gfx_cut_original(); ctx.r[3] = 0; return; // the warning was declined
     case 'M': { const int r = atoi(t + 5); if (r == -1) { text = tr("MOUSE AND KEYBOARD"); pc_page = "keys"; } else if (r >= 0 && r < ROW_COUNT) text = tr(kbm_row_label(r)); break; } case 'N': { const int r = t[5] - '0'; if (r >= 0 && r < SLIDE_COUNT) text = tr(kbm_slider_label(r)); break; } // Killzone 3's MOUSE AND KEYBOARD: the names of its rows and sliders

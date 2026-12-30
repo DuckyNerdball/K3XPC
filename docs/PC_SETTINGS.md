@@ -129,6 +129,26 @@ the engine scrolls and fades a text that is taller than its box. The pop-up stan
 ## Stereoscopic 3D (Killzone 3, 29 December 2026)
 The game's own 3D, OFF by default: main menu > OPTIONS > SET UP 3D TV, with our row 3D FORMAT (SIDE BY SIDE, TOP AND BOTTOM). Always 16:9. docs/STEREO3D.md.
 
+## CHEATS (Killzone 3, 29 December 2026)
+The last entry of PC SETTINGS, as in Killzone 2 (`cheats.cpp`, whose head says which question of the engine each answers): INFINITE AMMO (OFF, WITH RELOADING, NO RELOADING), INFINITE GRENADES, GOD MODE (OFF, WITH HIT EFFECTS, NO HIT EFFECTS),
+CROSSHAIR ON ELITE; in the main menu also UNLOCK ALL LEVELS and UNLOCK ELITE DIFFICULTY. All OFF at first, 20 languages, at once in play. In port_settings.txt: `cheat_ammo` 0 to 2, `cheat_grenades`, `cheat_god` 0 to 2, `cheat_crosshair`, `cheat_levels`,
+`cheat_elite`. The page stands in place of COMMON/DEBUGLOADINGHINTS, which nothing opens. The two unlocks are played in a campaign of their own, `<save>-CHEATS`, a copy of the player's at first; the player's own save is not written meanwhile.
+Trophies count with cheats on, as in Killzone 2.
+- Checked in play: rifle, a heavy gun off its mount (300 rounds stay), grenades with none left, both god modes with grenades at one's own feet (blood and shake with the one, a still and clean picture with the other), the HAMR under its gun, a fall
+  into the sea (deadly as ever), Elite with and without crosshair, all nine chapters and Elite in the menus and gone again, a start without a save, the pause menu, all 20 languages. The player's PROFILE.DAT stayed the same to the byte.
+- **Not tried**: being grabbed or knifed, fire, C4 and other placed things, exoskeleton and ice saw, split screen, BOTZONE.
+- Tests: `KZ_CHEAT_LOG=1`; `build/cheatrun.sh`, `cheatshoot.sh`, `cheathit.sh`, `shake.py`, `pausecheat.sh`, `empties.sh`, `fall.sh`, `langcheat.sh`.
+
+## LEFT and RIGHT STICK DEADZONE (Killzone 3, 29 December 2026)
+On CONTROLLER, below VIBRATION, for every controller, with CUSTOM CONTROLS or without (`left_deadzone`, `right_deadzone`, 0 = the game's own; `stick_zone.h`). **The game's own is 13 %** (.1333), not the 29 % that stand beside it: those are for a Sixaxis,
+and this port says that every controller has the DualShock 3's sticks (`build/padobj.py` reads which one is used). Measured with `build/zone.sh`: a push of 10 % turns nothing at ORIGINAL and 1.6 degrees a second at 6 %; at 25 % one of 20 % does nothing.
+A full push stays full. Not tried with a real controller. `tests/pad/run.sh` checks every place of a stick.
+
+## SATURATION (Killzone 3, 29 December 2026)
+As in K2XPC: on DISPLAY below FPS COUNTER (`saturation`), 0 to 200 % on a slider in steps of 5; 100 % (ORIGINAL) is the game's own picture and the default. It works at once on everything the game shows, menus, films and loading screens too; the FPS counter and trophies are drawn on top, unchanged.
+At 100 % the frame is copied to the screen as before, no extra work. At any other value `hdr_present` (gpu/hdr.cpp) has it drawn with `glsl/saturation.frag` in the place of that copy (`coloured` in vk.cpp), once for each eye in 3D: the brightness (BT.709) stays, the distance from grey is multiplied; a colour the screen cannot show is taken only as far as it goes. With HDR glsl/hdr.frag does the same.
+Tests: `KZ_SATURATION=50,100,..` (one after the other, a frame each); `build/satshot.sh` compares what went to the screen itself with the formula (`PAUSE=1`: a still picture). `KZ_SHOT` pictures are taken before the effect and do not show it.
+
 ## Settings
 `userdata/port_settings.txt`: `aspect` 0 (AUTO), 1 (16:9), 2 (16:10), 3 (21:9), 4 (32:9); `resolution` the lines of the picture, 0 until the player chooses; `msaa` 0 (ORIGINAL), 2, 4, 8; `post_process_resolution` 0 (ORIGINAL, until the player chooses), 720, 1080, 1440, 2160 (Killzone 2: `post_resolution`, 1080 until the player chooses); `motion_blur`, `depth_of_field`, `bloom`, `lens_reflections`, `film_grain`, `color_grading`, `vignette` 1 or 0; `fps` also 45, 75, 90, -1 (UNCAPPED); `counter` 0, 1 (FPS), 2 (DETAILED); `display` 0 (window), 1 (borderless, the default), 2 (fullscreen); `vibration` 1 or 0; `resolution` 720, 900, 1080 (until the player chooses), 1440, 2160; `fps` 30, 60 (until the player chooses), 120, 0 (MONITOR), -2 (half of it); `fov` 60..110 (80); `weapon_fov` 40..90 (60); `aim_fov` 40..100 (70). `KZ_HEIGHT` and `KZ_FPS` override for one run, and such a run does not change the file.
 For tests the live word `gfx/ROW/STEPS` moves a row, counted from 0. `give/NAME` stops the game when the section does not have that weapon.

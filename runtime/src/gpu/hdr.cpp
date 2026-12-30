@@ -9,6 +9,7 @@
 #include "../runtime.h"
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <cwchar>
 #include <mutex>
 #include <thread>
@@ -69,9 +70,13 @@ void hdr_blend(u32& blend, Surface* target, bool finishes) { // for each draw on
     blend = blend_bits(true, s, d, blend >> 11 & 7, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_OP_ADD, mask | 8);
 }
 bool hdr_scene(Surface* shown) { const bool is = shown && shown == scene; scene = nullptr; return is; } // at the flip: a menu, a film or a loading screen has no scene
-void hdr_present(Present& p) { // queue thread, once the picture and what lies over it are chosen; the screen gets the picture as always unless p.hdr is set
+void hdr_present(Present& p) { // queue thread, once the picture and what lies over it are chosen; the screen gets the picture as always unless p.hdr is set or SATURATION is not 100 %
+    static const std::vector<int> tests = [] { std::vector<int> l; for (const char* e = getenv("KZ_SATURATION"); e; e = strchr(e, ',') ? strchr(e, ',') + 1 : nullptr) l.push_back(atoi(e)); return l; }(); static size_t turn; // KZ_SATURATION=50,100: tests, one after the other, a frame each
+    p.colours = !p.src ? 1 : (tests.empty() ? gfx_get(GFX_SATURATION) : tests[turn++ % tests.size()]) / 100.f; p.read = false;
+    struct Colours { Present& p; ~Colours() { if (p.colours == 1 && !(p.hdr && !p.hdr_page)) return; // the picture is drawn: with glsl/saturation.frag, or with glsl/hdr.frag, which does the same
+        static VkPipeline pipe = VK_NULL_HANDLE; if (!pipe) { TargetKey t; t.color[0] = (u16)VK_FORMAT_B8G8R8A8_UNORM; pipe = util_pipeline(U_SATURATION, t, 15, false, 0); } p.colours_pipe = pipe; p.read = true;
+        SamplerKey sk; image_use(p.src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, false); TexBind tb{ image_view(p.src, VK_IMAGE_VIEW_TYPE_2D, p.src->fmt, VK_IMAGE_ASPECT_COLOR_BIT), sampler_get(sk), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, p.src->uid }; p.hdr_set = texture_set(&tb, 1); } } colours{ p };
     if (!p.src || !wanted() || !hdr_listed) { p.scene = false; return; } static VkPipeline pipe = VK_NULL_HANDLE; if (!pipe) { TargetKey t; t.color[0] = (u16)VK_FORMAT_A2B10G10R10_UNORM_PACK32; pipe = util_pipeline(U_HDR, t, 15, false, 0); }
-    p.hdr = true; p.hdr_pipe = pipe; p.white = (float)hdr_white(); p.peak = (float)hdr_peak(); p.hdr_page = p.stereo || p.overlay || p.mark[0] || p.mark[1] || !p.over.empty(); if (p.hdr_page) return; // copied to the page
-    SamplerKey sk; image_use(p.src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, false); TexBind tb{ image_view(p.src, VK_IMAGE_VIEW_TYPE_2D, p.src->fmt, VK_IMAGE_ASPECT_COLOR_BIT), sampler_get(sk), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, p.src->uid }; p.hdr_set = texture_set(&tb, 1);
+    p.hdr = true; p.hdr_pipe = pipe; p.white = (float)hdr_white(); p.peak = (float)hdr_peak(); p.hdr_page = p.stereo || p.overlay || p.mark[0] || p.mark[1] || !p.over.empty(); // then it is copied to the page
 }
 }

@@ -1,5 +1,6 @@
 // cellPad on PS4 controllers (ds4.cpp, with real motion sensors) and XInput pads. PS4 controllers take the first ports.
 // Keyboard and mouse do not pass through here, except that menus take keys as buttons (kbm.cpp). Port 0 always exists, so the game never asks for a controller.
+#include "stick_zone.h"
 #include "hle.h"
 #include "port_settings.h"
 #include "kbm.h"
@@ -71,7 +72,7 @@ template <int N> static bool live_read(PadState& p) { // 0 KZ_PAD_LIVE, 1 KZ_PAD
         next = t + 15; char w[256] = ""; if (FILE* f = fopen(path, "rb")) { size_t n = fread(w, 1, 255, f); w[n] = 0; fclose(f); } now = {}; turn = 0; if (static const bool tell = getenv("KZ_PAD_CHECK") != nullptr; tell) if (static std::string was; was != w) { was = w; kz_log("pad words: %s", w); }
         static const struct { const char* n; u8 d1, d2, lx, ly, rx, ry; } k[] = { {"select", 1}, {"l3", 2}, {"r3", 4}, {"start", 8}, {"up", 16}, {"right", 32}, {"down", 64}, {"left", 128}, {"l2", 0, 1}, {"r2", 0, 2}, {"l1", 0, 4}, {"r1", 0, 8}, {"triangle", 0, 16}, {"circle", 0, 32}, {"cross", 0, 64}, {"square", 0, 128}, {"l3", 2}, {"r3", 4},
             {"walk", 0, 0, 128, 1}, {"back", 0, 0, 128, 255}, {"stepl", 0, 0, 1, 128}, {"stepr", 0, 0, 255, 128}, {"lookl", 0, 0, 0, 0, 48, 128}, {"lookr", 0, 0, 0, 0, 208, 128}, {"looku", 0, 0, 0, 0, 128, 64}, {"lookd", 0, 0, 0, 0, 128, 192} };
-        for (char* s = strtok(w, " \r\n"); s; s = strtok(nullptr, " \r\n")) { if (!strcmp(s, "quit")) sysutil_request_exit(); if (!strncmp(s, "rx/", 3)) now.rx = (u8)atoi(s + 3); /* tests: the right stick at this value */ if (!strncmp(s, "ry/", 3)) now.ry = (u8)atoi(s + 3); if (!strcmp(s, "tiltr")) turn = .5f; if (!strcmp(s, "tiltl")) turn = -.5f; for (auto& b : k) if (!strcmp(s, b.n)) { now.d1 |= b.d1; now.d2 |= b.d2; if (b.lx && b.lx != 128) now.lx = b.lx == 1 ? 0 : b.lx; if (b.ly && b.ly != 128) now.ly = b.ly == 1 ? 0 : b.ly; if (b.rx && b.rx != 128) now.rx = b.rx; if (b.ry && b.ry != 128) now.ry = b.ry; } }
+        for (char* s = strtok(w, " \r\n"); s; s = strtok(nullptr, " \r\n")) { if (!strcmp(s, "quit")) sysutil_request_exit(); if (!strncmp(s, "rx/", 3)) now.rx = (u8)atoi(s + 3); /* tests: the right stick at this value */ if (!strncmp(s, "ry/", 3)) now.ry = (u8)atoi(s + 3); if (!strncmp(s, "lx/", 3)) now.lx = (u8)atoi(s + 3); if (!strncmp(s, "ly/", 3)) now.ly = (u8)atoi(s + 3); if (!strcmp(s, "tiltr")) turn = .5f; if (!strcmp(s, "tiltl")) turn = -.5f; for (auto& b : k) if (!strcmp(s, b.n)) { now.d1 |= b.d1; now.d2 |= b.d2; if (b.lx && b.lx != 128) now.lx = b.lx == 1 ? 0 : b.lx; if (b.ly && b.ly != 128) now.ly = b.ly == 1 ? 0 : b.ly; if (b.rx && b.rx != 128) now.rx = b.rx; if (b.ry && b.ry != 128) now.ry = b.ry; } }
     }
     if (turn) pad_tilt(p, turn); p.d1 |= now.d1; p.d2 |= now.d2; if (now.lx != 128) p.lx = now.lx; if (now.ly != 128) p.ly = now.ly; if (now.rx != 128) p.rx = now.rx; if (now.ry != 128) p.ry = now.ry; if (now.d2 & 1) p.l2 = 255; if (now.d2 & 2) p.r2 = 255; return true;
 }
@@ -86,12 +87,13 @@ bool pad_xbox_prompts() {
     if (static const char* e = getenv("KZ_PROMPTS"); e) return !strcmp(e, "xbox"); // tests: KZ_PROMPTS=xbox or =ps
     if (int k = last_kind) return k == 2; static std::atomic<u64> next; static std::atomic<bool> x; if (u64 t = GetTickCount64(); t >= next) { next = t + 1000; x = dualshocks() == 0 && xinput_at(0) >= 0; } return x;
 }
+static void zones(PadState& p) { stick_zone(p.lx, p.ly, gfx_get(GFX_ZONE_LEFT)); stick_zone(p.rx, p.ry, gfx_get(GFX_ZONE_RIGHT)); } // LEFT and RIGHT STICK DEADZONE, for every kind of controller: all are read through here
 static bool port_read2(int port, PadState& p, bool* used = nullptr) {
-    int n = dualshocks(); if (port < n) { const bool r = ds4_get(port, p); if (r && doing(port, p)) { last_kind = 1; if (used) *used = true; } return r; }
-    int u = xinput_at(port - n); const bool r = u >= 0 && xinput_read(u, p); if (r && doing(port, p)) { last_kind = 2; if (used) *used = true; } return r;
+    int n = dualshocks(); if (port < n) { const bool r = ds4_get(port, p); if (r) zones(p); if (r && doing(port, p)) { last_kind = 1; if (used) *used = true; } return r; }
+    int u = xinput_at(port - n); const bool r = u >= 0 && xinput_read(u, p); if (r) zones(p); if (r && doing(port, p)) { last_kind = 2; if (used) *used = true; } return r;
 }
 bool pad_host_state(PadState& p) { // every controller now, for a menu of the port while the game stands still
-    p = {}; if (getenv("KZ_PAD") || getenv("KZ_PAD_LIVE")) { script_read(p); live_read<0>(p); if (!getenv("KZ_PAD_REAL")) return true; }
+    p = {}; if (getenv("KZ_PAD") || getenv("KZ_PAD_LIVE")) { script_read(p); live_read<0>(p); zones(p); if (!getenv("KZ_PAD_REAL")) return true; }
     // Buttons of all controllers together; of each stick axis, the one pushed furthest from the middle (the direct controller turning in kbm.cpp reads the right stick here)
     auto outer = [](u8 a, u8 b) { return std::abs(b - 128) > std::abs(a - 128) ? b : a; };
     bool used = false; for (int i = 0; i < 4; i++) { PadState q; if (port_read2(i, q, &used)) { p.d1 |= q.d1; p.d2 |= q.d2; p.lx = outer(p.lx, q.lx); p.ly = outer(p.ly, q.ly); p.rx = outer(p.rx, q.rx); p.ry = outer(p.ry, q.ry); p.l2 = std::max(p.l2, q.l2); p.r2 = std::max(p.r2, q.r2); } } if (used) kbm_pad_used(); return true;
@@ -122,7 +124,7 @@ static std::atomic<int> menu_port{ 0 }; static bool one_pad() { return false; } 
 #endif
 static int pad_of(int port) { return !one_pad() ? port : port == (pad_seated() ? 1 : 0) ? 0 : -1; } // whose motors a port has: -1 nobody's
 static bool pad_read(int i, PadState& p, bool* used) { // the i-th controller there is, or the script in its place
-    if (!scripted()) return port_read2(i, p, used); if (i > (scripted_two() ? 1 : 0)) return false; if (i) live_read<1>(p); else { script_read(p); live_read<0>(p); } if (doing(4 - i, p)) *used = true; return true;
+    if (!scripted()) return port_read2(i, p, used); if (i > (scripted_two() ? 1 : 0)) return false; if (i) live_read<1>(p); else { script_read(p); live_read<0>(p); } zones(p); if (doing(4 - i, p)) *used = true; return true;
 }
 static bool port_read(int port, PadState& p) {
     bool used = false; if (port > 1 || !one_pad()) { const bool r = pad_read(port, p, &used); if (port) return r; } else { if (port && !kz3_split()) return true; PadState q; if (!pad_read(0, q, &used)) return port == 0 && (kbm_menu_pad(p), movie_filter_pad(p), true); const int at = pad_port(q), menu = menu_port; if (at == port) p = q; if (at && !menu) used = false; if (port != menu) { if (used) kbm_pad_used(); return true; } }

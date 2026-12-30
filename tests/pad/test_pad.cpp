@@ -1,5 +1,6 @@
 // test_pad          decoding checks (synthetic reports)
 // test_pad live [s] shows the connected PS4 or PS5 controller for s seconds, read-only apart from the light bar
+#include "../../runtime/src/stick_zone.h"
 #include "../../runtime/src/pad.h"
 #include "../../runtime/src/hands.h"
 #include <cstdio>
@@ -37,7 +38,18 @@ static void test_hands() {
     }
 }
 
-int main(int argc, char** argv) {
+// LEFT and RIGHT STICK DEADZONE (stick_zone.h): every place a stick can have, for every value of the menu
+static void test_zone() {
+    for (int x = 0; x < 256; x++) for (int y = 0; y < 256; y += 5) { uint8_t a = (uint8_t)x, b = (uint8_t)y; stick_zone(a, b, 0); CHECK(a == x && b == y); } // ORIGINAL changes nothing
+    int wrong = 0; auto len = [](int x, int y) { return std::hypot((x - 128) / 127., (y - 128) / 127.); };
+    for (int z : { 2, 4, 6, 8, 10, 15, 18, 20, 25, 30, 35, 40, 45, 50 }) for (int x = 0; x < 256; x++) for (int y = 0; y < 256; y++) {
+        uint8_t a = (uint8_t)x, b = (uint8_t)y; stick_zone(a, b, z); const double l = len(x, y), o = len(a, b);
+        if (l * 100 < z - 1e-4) wrong += a != 128 || b != 128; else if (l * 100 > z + 1e-4) { wrong += o <= .1343; /* the engine sees it at once */ if (l >= 1) wrong += a != x || b != y; else { wrong += std::fabs(std::remainder(std::atan2(b - 128, a - 128) - std::atan2(y - 128, x - 128), 6.2831853)) > .045; wrong += o > 1.008; } }
+    }
+    check(!wrong, "still below it, seen by the engine above it, the same way, a full push full");
+    for (int z : { 5, 20, 50 }) { double was = 0; bool rises = true; for (int x = 128; x < 256; x++) { uint8_t a = (uint8_t)x, b = 128; stick_zone(a, b, z); const double o = len(a, b); rises &= o >= was; was = o; } check(rises && was == 1, "further is never less"); }
+}
+int main(int argc, char** argv) { test_zone();
     if (argc > 1 && !strcmp(argv[1], "live")) {
         ds4_start(); int sec = argc > 2 ? atoi(argv[2]) : 10; PadState s; int seen = 0;
         for (int i = 0; i < sec * 5; i++) { Sleep(200); if (ds4_get(0, s)) { seen++; if (seen % 5 == 1) printf("%s pads %d  buttons %02X %02X  sticks %3d %3d %3d %3d  L2 %3d R2 %3d  motion x %4d y %4d z %4d yaw %4d\n", ds4_kind(0), ds4_count(), s.d1, s.d2, s.lx, s.ly, s.rx, s.ry, s.l2, s.r2, s.sx, s.sy, s.sz, s.sg); fflush(stdout); } }

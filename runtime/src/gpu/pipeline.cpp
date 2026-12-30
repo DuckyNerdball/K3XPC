@@ -333,9 +333,13 @@ static void run(Job* j) {
 }
 static void save_cache() {
     if (dir.empty()) return; if (!unsaved.exchange(0)) return;
-    size_t n = 0; vkGetPipelineCacheData(vk.dev, cache, &n, nullptr); std::vector<u8> d(n); if (vkGetPipelineCacheData(vk.dev, cache, &n, d.data()) != VK_SUCCESS) return;
-    std::string t = dir + "/driver_cache.tmp"; FILE* f = fopen(t.c_str(), "wb"); if (!f) return;
-    bool ok = fwrite(d.data(), 1, n, f) == n; ok &= !fclose(f); if (ok) ok = MoveFileExA(t.c_str(), (dir + "/driver_cache.bin").c_str(), MOVEFILE_REPLACE_EXISTING);
+    // Written straight into the file, seen as memory: it is as large as the cache, which Windows may not have to give (issue 30)
+    size_t n = 0; vkGetPipelineCacheData(vk.dev, cache, &n, nullptr); if (!n) return; const std::string t = dir + "/driver_cache.tmp"; bool ok = false;
+    HANDLE f = CreateFileA(t.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr); if (f == INVALID_HANDLE_VALUE) return;
+    if (HANDLE m = CreateFileMappingW(f, nullptr, PAGE_READWRITE, (DWORD)((u64)n >> 32), (DWORD)n, nullptr)) { // makes the file that long: a full disk is refused here
+        if (void* v = MapViewOfFile(m, FILE_MAP_WRITE, 0, 0, n)) { ok = vkGetPipelineCacheData(vk.dev, cache, &n, v) == VK_SUCCESS; UnmapViewOfFile(v); } CloseHandle(m); }
+    if (LARGE_INTEGER end; ok) { end.QuadPart = (LONGLONG)n; ok = SetFilePointerEx(f, end, nullptr, FILE_BEGIN) && SetEndOfFile(f); } CloseHandle(f);
+    if (ok) ok = MoveFileExA(t.c_str(), (dir + "/driver_cache.bin").c_str(), MOVEFILE_REPLACE_EXISTING); else DeleteFileA(t.c_str());
     if (ok) mark_write(); // whatever it names is in the file now: it is set after the last half was made
 }
 static std::mutex save_mutex; static bool stopping;
@@ -419,7 +423,11 @@ static const bool learn_only = getenv("KZ_LEARN_ONLY") != nullptr; static std::v
 void pipeline_init(const std::string& d, u32 threads) {
     dir = d; std::vector<u8> data;
     auto read = [&](const char* n) { data.clear(); if (dir.empty()) return; if (FILE* f = fopen((dir + n).c_str(), "rb")) { fseek(f, 0, SEEK_END); data.resize(ftell(f)); rewind(f); data.resize(fread(data.data(), 1, data.size(), f)); fclose(f); } };
-    read("/driver_cache.bin"); VkPipelineCacheCreateInfo ci{ VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO }; ci.initialDataSize = data.size(); ci.pInitialData = data.data(); cache_read = data.size() > 32 && !memcmp(&data[16], vk.props.pipelineCacheUUID, 16); VKC(vkCreatePipelineCache(vk.dev, &ci, nullptr, &cache)); // the driver ignores data of another driver
+    { // the driver's cache is 280 to 410 MB. The driver keeps a copy of its own; this one is only the file, seen as memory, so it takes nothing from what Windows has to give (issue 30)
+        VkPipelineCacheCreateInfo ci{ VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO }; const void* v = nullptr; LARGE_INTEGER n{}; HANDLE f = dir.empty() ? INVALID_HANDLE_VALUE : CreateFileA((dir + "/driver_cache.bin").c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+        if (f != INVALID_HANDLE_VALUE) { if (GetFileSizeEx(f, &n) && n.QuadPart) if (HANDLE m = CreateFileMappingW(f, nullptr, PAGE_READONLY, 0, 0, nullptr)) { v = MapViewOfFile(m, FILE_MAP_READ, 0, 0, 0); CloseHandle(m); } CloseHandle(f); }
+        if (v) { WIN32_MEMORY_RANGE_ENTRY r{ (void*)v, (size_t)n.QuadPart }; PrefetchVirtualMemory(GetCurrentProcess(), 1, &r, 0); ci.initialDataSize = (size_t)n.QuadPart; ci.pInitialData = v; cache_read = n.QuadPart > 32 && !memcmp((const u8*)v + 16, vk.props.pipelineCacheUUID, 16); }
+        VKC(vkCreatePipelineCache(vk.dev, &ci, nullptr, &cache)); if (v) UnmapViewOfFile(v); } // the driver ignores data of another driver
     u32 n = threads ? threads : std::max(1u, cpu_count() / 2 - 1); for (u32 i = 0; i < n; i++) std::thread(worker).detach();
     depth_order_choose();
     if (dir.empty()) return; if (!flight) refused_load(dir); u32 left_out = 0;
@@ -526,7 +534,7 @@ VkDescriptorSet texture_set(const TexBind* t, u32 mask) {
 VkPipeline util_pipeline(Util u, const TargetKey& t, u32 masks, bool depth_write, u32 stencil_write) {
     struct K { TargetKey t; u32 u, masks, z, s; bool operator<(const K& o) const { return memcmp(this, &o, sizeof *this) < 0; } }; static std::map<K, VkPipeline> all;
     K k; memset(&k, 0, sizeof k); k.t = t; k.u = u; k.masks = masks; k.z = depth_write; k.s = stencil_write; VkPipeline& p = all[k]; if (p) return p;
-    static const std::pair<const u32*, size_t> src[U_COUNT] = { { ms_to_texel_frag, std::size(ms_to_texel_frag) }, { depth_to_texel_frag, std::size(depth_to_texel_frag) }, { ms_depth_to_texel_frag, std::size(ms_depth_to_texel_frag) }, { depth16_to_texel_frag, std::size(depth16_to_texel_frag) }, { ms_depth16_to_texel_frag, std::size(ms_depth16_to_texel_frag) }, { texel_to_ms_frag, std::size(texel_to_ms_frag) }, { texel_to_depth_frag, std::size(texel_to_depth_frag) }, { texel_to_stencil_frag, std::size(texel_to_stencil_frag) }, { texel_resize_frag, std::size(texel_resize_frag) }, { texel_width_frag, std::size(texel_width_frag) }, { solid_frag, std::size(solid_frag) }, { solid4_frag, std::size(solid4_frag) }, { overlay_frag, std::size(overlay_frag) }, { texel_order_frag, std::size(texel_order_frag) }, { solid_frag, std::size(solid_frag) }, { hdr_frag, std::size(hdr_frag) } };
+    static const std::pair<const u32*, size_t> src[U_COUNT] = { { ms_to_texel_frag, std::size(ms_to_texel_frag) }, { depth_to_texel_frag, std::size(depth_to_texel_frag) }, { ms_depth_to_texel_frag, std::size(ms_depth_to_texel_frag) }, { depth16_to_texel_frag, std::size(depth16_to_texel_frag) }, { ms_depth16_to_texel_frag, std::size(ms_depth16_to_texel_frag) }, { texel_to_ms_frag, std::size(texel_to_ms_frag) }, { texel_to_depth_frag, std::size(texel_to_depth_frag) }, { texel_to_stencil_frag, std::size(texel_to_stencil_frag) }, { texel_resize_frag, std::size(texel_resize_frag) }, { texel_width_frag, std::size(texel_width_frag) }, { solid_frag, std::size(solid_frag) }, { solid4_frag, std::size(solid4_frag) }, { overlay_frag, std::size(overlay_frag) }, { texel_order_frag, std::size(texel_order_frag) }, { solid_frag, std::size(solid_frag) }, { hdr_frag, std::size(hdr_frag) }, { saturation_frag, std::size(saturation_frag) } };
     static VkShaderModule vs = module_of(full_vert, std::size(full_vert)), slope = module_of(plane_vert, std::size(plane_vert)), fs[U_COUNT]; if (!fs[u]) fs[u] = module_of(src[u].first, src[u].second);
     Stages s; s.ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST; bool per_sample = t.samples > 1 && u >= U_TEXEL_TO_MS && u <= U_TEXEL_TO_STENCIL;
     if (per_sample && !vk.feat.sampleRateShading) kz_fatal(nullptr, "gpu: %s lacks sample rate shading, needed to load a multisampled surface", vk.props.deviceName);

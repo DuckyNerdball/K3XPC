@@ -87,7 +87,8 @@ Image* image_create(const ImageDesc& d) {
     static std::atomic<u32> uid{ 1 }; auto* i = new Image; i->fmt = d.fmt; i->w = d.w; i->h = d.h; i->d = d.d; i->levels = d.levels; i->layers = d.layers; i->samples = d.samples; i->cube = d.cube; i->mutable_fmt = d.mutable_fmt; i->aspect = aspect_of(d.fmt); i->uid = uid++;
     VkImageCreateInfo ci{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO }; ci.imageType = d.d > 1 ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D; ci.format = d.fmt; ci.extent = { d.w, d.h, d.d }; ci.mipLevels = d.levels; ci.arrayLayers = d.layers;
     ci.samples = (VkSampleCountFlagBits)d.samples; ci.usage = d.usage; ci.flags = (d.cube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0) | (d.mutable_fmt ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : 0);
-    { Slow t("create image", i->w << 16 | i->h); VKC(vkCreateImage(vk.dev, &ci, nullptr, &i->i)); } VkMemoryRequirements r; vkGetImageMemoryRequirements(vk.dev, i->i, &r);
+    { Slow t("create image", i->w << 16 | i->h); VKC(vkCreateImage(vk.dev, &ci, nullptr, &i->i)); } if (static const bool log = getenv("KZ_IMAGE_LOG") != nullptr; log) kz_log("image 0x%llx: %ux%u, format %d, usage %x, %u samples", (unsigned long long)i->i, d.w, d.h, d.fmt, d.usage, d.samples); // tests: which one the checking layer means
+    VkMemoryRequirements r; vkGetImageMemoryRequirements(vk.dev, i->i, &r);
     i->mem = mem_take(r, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, true); VKC(vkBindImageMemory(vk.dev, i->i, i->mem.m, i->mem.off)); return i;
 }
 void image_destroy_now(Image* i) { for (auto& [k, v] : i->views) vkDestroyImageView(vk.dev, v, nullptr); vkDestroyImage(vk.dev, i->i, nullptr); mem_give(i->mem); delete i; }
@@ -160,7 +161,7 @@ static void marks_read(Batch& b) {
 }
 static void retire(Batch& b) {
     if (marks_on) marks_read(b);
-    if (u64 t[2]; vkGetQueryPoolResults(vk.dev, b.times, 0, 2, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) { u64 ns = (u64)((t[1] - t[0]) * (double)vk.props.limits.timestampPeriod); { static u64 before; const double k = vk.props.limits.timestampPeriod / 1e3; if (before) timeline("gpu gap", (u32)(s32)((double)(s64)(t[0] - before) * k), (u32)b.id); before = t[1]; } stat_gpu_ns += ns; timeline("gpu batch", (u32)(ns / 1000), (u32)b.id); }
+    if (u64 t[2]; vkGetQueryPoolResults(vk.dev, b.times, 0, 2, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) { b.began = t[0]; b.ended = t[1]; u64 ns = (u64)((t[1] - t[0]) * (double)vk.props.limits.timestampPeriod); { static u64 before; const double k = vk.props.limits.timestampPeriod / 1e3; if (before) timeline("gpu gap", (u32)(s32)((double)(s64)(t[0] - before) * k), (u32)b.id); before = t[1]; } stat_gpu_ns += ns; timeline("gpu batch", (u32)(ns / 1000), (u32)b.id); }
     finished = b.id; ring_tail = b.ring_end; vring_tail = b.vring_end; auto d = std::move(b.done); b.done.clear(); for (auto& f : d) f();
 }
 void batch_wait(u64 id) {
@@ -238,7 +239,15 @@ std::atomic<u32> present_height{ 0 }; static VkRenderPass over_rp; static std::v
 // may take the monitor for itself: VK_EXT_full_screen_exclusive, ALLOWED; borderless is DISALLOWED). F11 and Alt+Enter switch between a window and the chosen kind for this run.
 static std::atomic<int> window_mode{ 0 }; static std::atomic<bool> swap_again{ false }; static bool present_free; static bool exclusive_ok; static int exclusive_told = -1;
 static PFN_vkGetPhysicalDeviceSurfaceCapabilities2KHR surface_caps2;
-static constexpr UINT WM_DISPLAY_MODE = WM_APP + 7, WM_PICTURE_SHAPE = WM_APP + 8;
+static constexpr UINT WM_DISPLAY_MODE = WM_APP + 7, WM_PICTURE_SHAPE = WM_APP + 8, WM_AWAY = WM_APP + 9; constexpr UINT_PTR TIMER_LOOK = 71, TIMER_BACK = 72;
+// The display driver may never come back from a call (issue 24, an RX 7900 XT: in the second new swapchain after images had stopped coming; it did once the player had left the window). in_driver: since when the shower is in one,
+// 0: it is not. The window's thread looks twice a second; after 1.5 s it minimises the window and brings it back, which takes the screen away from the driver and gives it back, as leaving the game does by hand.
+static std::atomic<u64> in_driver{ 0 }; static std::atomic<u32> window_away{ 0 }; struct InDriver { InDriver() { in_driver = gcm_time_ns(); } ~InDriver() { in_driver = 0; } };
+static void away_and_back(HWND h) { if (IsIconic(h)) return; window_away++; ShowWindow(h, SW_MINIMIZE); SetTimer(h, TIMER_BACK, 400, nullptr); }
+static void driver_look(HWND h) {
+    static u64 of, next; static u32 tries; const u64 since = in_driver, now = gcm_time_ns(); if (!since || now - since < 1500000000ull) return; if (of != since) { of = since; next = 0; tries = 0; }
+    if (now < next || tries >= 5) return; next = now + 4000000000ull; tries++; kz_log("display: the driver has not come back for %.1f s: the window goes away and comes back (%u)", (now - since) / 1e9, tries); away_and_back(h);
+}
 static void set_fullscreen(HWND h, bool on);
 static void apply_mode(HWND h, int m) { window_mode = m; set_fullscreen(h, m != 0); swap_again = true; kz_log("display: %s", m == 0 ? "a window" : m == 1 ? "borderless" : "fullscreen"); }
 // A window takes the shape of the picture: its height stays, unless it would be wider than the screen.
@@ -263,6 +272,9 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if ((m == WM_KEYDOWN && w == VK_F11) || (m == WM_SYSKEYDOWN && w == VK_RETURN)) { if (!(l & 1 << 30)) { const int chosen = port_settings().display; apply_mode(h, fullscreen ? 0 : chosen ? chosen : 1); } return 0; }
     if (m == WM_DISPLAY_MODE) { apply_mode(h, port_settings().display); return 0; }
     if (m == WM_PICTURE_SHAPE) { window_shape(h, 0); return 0; }
+    if (m == WM_AWAY) { away_and_back(h); return 0; }
+    if (m == WM_TIMER && w == TIMER_LOOK) { driver_look(h); return 0; }
+    if (m == WM_TIMER && w == TIMER_BACK) { KillTimer(h, TIMER_BACK); ShowWindow(h, SW_RESTORE); SetForegroundWindow(h); return 0; }
     if (m == WM_KEYDOWN && w == VK_F9) { if (!(l & 1 << 30)) kz_bug_key = true; return 0; }
     if (m == WM_SYSCHAR && w == VK_RETURN) return 0;             // no beep for Alt+Enter
     if (s64 r = 0; kz_window_message && kz_window_message(h, m, w, l, &r)) return r;
@@ -280,7 +292,7 @@ static void window_main(std::atomic<bool>* up) {
     if (!RegisterClassW(&c)) kz_log("window: RegisterClassW failed (%lu)", GetLastError());
     RECT r{ 0, 0, 1280, 720 }; AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
     window = CreateWindowExW(0, L"kz2", L"Killzone 3", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, nullptr, nullptr, c.hInstance, nullptr); if (!window) kz_fatal(nullptr, "window: the game window cannot be made (CreateWindowExW, %lu)", GetLastError()); display_window(window); window_shape(window, 720);
-    const char* e = getenv("KZ_FOCUS"); ShowWindow(window, e && *e == '1' ? SW_SHOW : SW_SHOWNOACTIVATE); apply_mode(window, port_settings().display); SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED); *up = true; up->notify_all();
+    const char* e = getenv("KZ_FOCUS"); ShowWindow(window, e && *e == '1' ? SW_SHOW : SW_SHOWNOACTIVATE); apply_mode(window, port_settings().display); SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED); SetTimer(window, TIMER_LOOK, 500, nullptr); *up = true; up->notify_all();
     MSG m; while (GetMessageW(&m, nullptr, 0, 0) > 0) { TranslateMessage(&m); DispatchMessageW(&m); }
 }
 void set_window_title(const char* s) { if (window) SetWindowTextA(window, s); }
@@ -292,16 +304,20 @@ static std::atomic<int> surface_lost_in_a_row{ 0 };
 static struct { u32 image = ~0u; VkSemaphore ready; } early_image;
 // Pictures are shown by a thread of their own, so that each can go out at its time (pacing.cpp) without anybody waiting for it: the recorder hands over the image, the fence behind it says when the GPU is done.
 // The queue may be used by one thread at a time (queue_lock), and the swapchain is the shower's. Whoever takes the swapchain away lets the shower finish first (show_all).
-static std::mutex queue_lock, show_lock; static std::condition_variable show_cv; struct ToShow { u32 image; u64 world; Batch* b; }; static std::deque<ToShow> to_show; static bool show_busy, show_quit; static std::thread shower; static std::atomic<int> show_result{ 0 };
+static std::mutex queue_lock, show_lock; static std::condition_variable show_cv; struct ToShow { u32 image; u64 world; Batch* b; }; static std::deque<ToShow> to_show; static bool show_busy, show_quit, shower_gone; static std::thread shower; static thread_local bool is_shower;
 // It also asks for the images, one ahead: with a limit the display gives one back at a refresh, and the recorder, which asked itself, stood still for 0.4 ms in every frame (2 % of the frames).
 // Until 29 Dec 2026 the GPU itself waited (a semaphore) for the display to give the image back. When that never came, every later picture waited behind it, and with them the jobs that need the GPU's results: the game stood
-// still and ended after 10 s (issue 24). Now the display answers to a fence, only this thread waits for it, and the recorder gets an image once it is really free. One that does not come within 2 s: a new swapchain.
+// still and ended after 10 s (issue 24). Now the display answers to a fence, only this thread waits for it, and the recorder gets an image once it is really free. One that does not come within 1 s: a new swapchain.
+// The player's log of 1.0.6 then showed the driver itself hanging in the second new one, which the recorder made. So the shower makes them too: the recorder only says what it wants (asked, rebuild) and takes images. While none
+// come it does not wait (dry_now): frames are made and not shown, and the game goes on. A display that failed: the old swapchain is left alone (waiting for it or taking it down may hang), from then on each frame is shown at once
+// (no queue in the driver), and from the second time in a row on the window goes away and comes back. All under show_lock but `careful` and `dry`, the shower's own.
 struct Free { u32 image; VkFence came; u64 asked; }; static std::deque<Free> free_images, asked_images; static std::vector<VkFence> spare_fences; static bool fetch = false; // under show_lock
-static void shower_main(); static void show_all() { std::unique_lock g(show_lock); fetch = false; show_cv.notify_all(); show_cv.wait(g, [] { return to_show.empty() && !show_busy; }); }
+static struct { u32 size = 0; bool hdr = false, free = false, any = false; } asked; static bool rebuild = false, lost = false, held = false, dark = false, dry_now = false; static bool failed = false, careful = false; static std::atomic<bool> in_a_row_told{ false }; static std::atomic<u32> dry{ 0 }; static u32 in_a_row = 0; static u64 dry_at = 0; static std::vector<VkSwapchainKHR> left_alone; // held: the recorder has an image; dark: there is nothing to show on (minimised); failed: the next swapchain follows one that hung
+static void shower_main(); static void show_all() { if (is_shower) return; std::unique_lock g(show_lock); fetch = false; show_cv.notify_all(); show_cv.wait(g, [] { return to_show.empty() && !show_busy; }); }
 static VkResult next_image(u64 patience, VkSemaphore* ready, u32* image) {
     if (!pace_on()) { *ready = sem_acquire[acquire_at++ % (BATCHES + 1)]; return vkAcquireNextImageKHR(vk.dev, swap, patience, *ready, VK_NULL_HANDLE, image); }
-    std::unique_lock g(show_lock); show_cv.wait_for(g, std::chrono::nanoseconds(patience), [] { return !free_images.empty() || show_result; });
-    if (const int r = free_images.empty() ? show_result.exchange(0) : 0) return (VkResult)r; if (free_images.empty()) return VK_TIMEOUT; *ready = VK_NULL_HANDLE; *image = free_images.front().image; spare_fences.push_back(free_images.front().came); free_images.pop_front(); g.unlock(); show_cv.notify_all(); return VK_SUCCESS;
+    std::unique_lock g(show_lock); show_cv.wait_for(g, std::chrono::nanoseconds(dry_now ? 0 : patience), [] { return !rebuild && (dark || !free_images.empty()); }); if (!rebuild && dark) return VK_NOT_READY; if (rebuild || free_images.empty()) { dry_now = true; return VK_TIMEOUT; }
+    dry_now = false; held = true; *ready = VK_NULL_HANDLE; *image = free_images.front().image; spare_fences.push_back(free_images.front().came); free_images.pop_front(); g.unlock(); show_cv.notify_all(); return VK_SUCCESS;
 }
 static void early_drop() { // the images are about to go. The display may still signal the semaphore, so it is given up, not used again
     VkSemaphoreCreateInfo si{ VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO }; auto give_up = [&](VkSemaphore s) { for (auto& x : sem_acquire) if (x == s) VKC(vkCreateSemaphore(vk.dev, &si, nullptr, &x)); };
@@ -312,10 +328,11 @@ static void early_acquire() {
     u32 image = ~0u; const VkSemaphore x = sem_acquire[acquire_at % (BATCHES + 1)]; const VkResult r = vkAcquireNextImageKHR(vk.dev, swap, 0, x, VK_NULL_HANDLE, &image); // no image or an error: the next frame asks again and deals with it
     if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) { acquire_at++; early_image.image = image; early_image.ready = x; }
 }
+static void idle_wait() { std::lock_guard g(queue_lock); vkDeviceWaitIdle(vk.dev); }
 static void surface_again() {
     show_all();
     if (++surface_lost_in_a_row > 50) kz_fatal(nullptr, "vulkan: the window's surface was lost 50 times in a row; it cannot be shown");
-    vkDeviceWaitIdle(vk.dev); early_drop(); if (swap) { vkDestroySwapchainKHR(vk.dev, swap, nullptr); swap = VK_NULL_HANDLE; swap_images.clear(); } swap_w = swap_h = 0;
+    if (!failed) idle_wait(); early_drop(); if (swap) { vkDestroySwapchainKHR(vk.dev, swap, nullptr); swap = VK_NULL_HANDLE; swap_images.clear(); } swap_w = swap_h = 0;
     vkDestroySurfaceKHR(vk.inst, surface, nullptr); surface = VK_NULL_HANDLE;
     VkWin32SurfaceCreateInfoKHR si{ VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR }; si.hinstance = GetModuleHandleW(nullptr); si.hwnd = window; VKC(vkCreateWin32SurfaceKHR(vk.inst, &si, nullptr, &surface));
     kz_log("vulkan: the window's surface was lost; made again (%d)", surface_lost_in_a_row.load());
@@ -342,21 +359,21 @@ static void shot_copy(VkCommandBuffer cb, VkImage t) { // after the frame is dra
 }
 static void shot_write(const Present& p) { if (!shot_due) return; shot_due = false; { std::lock_guard g(queue_lock); vkQueueWaitIdle(vk.queue); } char n[80]; snprintf(n, sizeof n, "%06llu_%s%s_%ux%u.raw", (unsigned long long)shot_n - 1, swap_hdr ? "hdr" : "sdr", p.scene ? "_scene" : "", swap_w, swap_h); if (FILE* f = fopen((std::string(screen_shot()) + n).c_str(), "wb")) { fwrite(shot_buffer.mem.map, 1, (size_t)swap_w * swap_h * 4, f); fclose(f); } }
 static void swap_create() {
-    show_all();
-    vkDeviceWaitIdle(vk.dev); early_drop(); VkSurfaceCapabilitiesKHR c; VkResult cr = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(vk.phys, surface, &c);
+    show_all(); if (static u32 n, away; display_dead(4 | 8) && ++n > 1) { away = window_away; while (display_dead(8) || (display_dead(4) && window_away == away)) Sleep(1); } // tests
+    if (!failed) idle_wait(); /* the GPU is through with these images either way: the shower waits for each picture before it shows it */ early_drop(); VkSurfaceCapabilitiesKHR c; VkResult cr = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(vk.phys, surface, &c);
     if (cr == VK_ERROR_SURFACE_LOST_KHR) { surface_again(); cr = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(vk.phys, surface, &c); }
     if (cr == VK_ERROR_SURFACE_LOST_KHR) { surface_again(); return; } // the next frame tries again (swap is none)
     VKC(cr); swap_w = c.currentExtent.width; swap_h = c.currentExtent.height;
     if (!swap_w || !swap_h) return; // minimised
-    u32 n = 0; vkGetPhysicalDeviceSurfacePresentModesKHR(vk.phys, surface, &n, nullptr); std::vector<VkPresentModeKHR> pm(n); vkGetPhysicalDeviceSurfacePresentModesKHR(vk.phys, surface, &n, pm.data());
+    u32 n = 0; vkGetPhysicalDeviceSurfacePresentModesKHR(vk.phys, surface, &n, nullptr); std::vector<VkPresentModeKHR> pm(n); vkGetPhysicalDeviceSurfacePresentModesKHR(vk.phys, surface, &n, pm.data()); if (static const bool fifo = getenv("KZ_FIFO") != nullptr; fifo) std::erase(pm, VK_PRESENT_MODE_MAILBOX_KHR); /* tests: as AMD's driver */
     VkSwapchainCreateInfoKHR ci{ VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR }; ci.surface = surface; static const u32 asked_images = [] { const char* e = getenv("KZ_SWAP_IMAGES"); return e ? (u32)atoi(e) : 0u; }(); const u32 least = asked_images ? asked_images : pm.end() != std::find_if(pm.begin(), pm.end(), [](VkPresentModeKHR m) { return m == VK_PRESENT_MODE_MAILBOX_KHR || m == VK_PRESENT_MODE_IMMEDIATE_KHR; }) ? 5u : 3u; /* with three Windows at times kept all of them for 10 to 30 ms, and the game stood still that long; the newest one is shown, so more of them add no delay (a queue in which each waits its turn would) */ ci.minImageCount = c.maxImageCount ? std::min(std::max(least, c.minImageCount), c.maxImageCount) : std::max(least, c.minImageCount); hdr_listed = lists_hdr(); swap_hdr = hdr_asked && hdr_listed; hdr_told = 0; const VkFormat format = swap_hdr ? VK_FORMAT_A2B10G10R10_UNORM_PACK32 : VK_FORMAT_B8G8R8A8_UNORM; ci.imageFormat = format; ci.imageColorSpace = swap_hdr ? VK_COLOR_SPACE_HDR10_ST2084_EXT : VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
     { static bool told; if (told != swap_hdr) { told = swap_hdr; kz_log("display: %s", swap_hdr ? "HDR10" : "without HDR"); } }
     ci.imageExtent = { swap_w, swap_h }; ci.imageArrayLayers = 1; ci.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | (screen_shot() ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0); ci.preTransform = c.currentTransform; ci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR; ci.clipped = VK_TRUE; ci.oldSwapchain = swap;
     // The engine paces itself on its own vertical blank, so the display must never hold the recorder back: newest image wins, without tearing. UNCAPPED shows each image at once
     // (it may tear): with MAILBOX NVIDIA's driver held a window to the monitor's refresh (144 of some 210 frames a second).
     auto has = [&](VkPresentModeKHR m) { return std::count(pm.begin(), pm.end(), m) != 0; }; present_free = port_settings().fps == -1;
-    ci.presentMode = present_free && has(VK_PRESENT_MODE_IMMEDIATE_KHR) ? VK_PRESENT_MODE_IMMEDIATE_KHR : has(VK_PRESENT_MODE_MAILBOX_KHR) ? VK_PRESENT_MODE_MAILBOX_KHR : VK_PRESENT_MODE_FIFO_KHR;
-    { static int told = -1; if (told != (int)ci.presentMode) { told = (int)ci.presentMode; kz_log("display: %s", told == 0 ? "each frame is shown at once (UNCAPPED)" : told == 1 ? "the newest frame is shown at each refresh" : "frames wait for the refresh"); } }
+    ci.presentMode = (present_free || careful) && has(VK_PRESENT_MODE_IMMEDIATE_KHR) ? VK_PRESENT_MODE_IMMEDIATE_KHR : has(VK_PRESENT_MODE_MAILBOX_KHR) ? VK_PRESENT_MODE_MAILBOX_KHR : VK_PRESENT_MODE_FIFO_KHR;
+    { static int told = -1; if (told != (int)ci.presentMode) { told = (int)ci.presentMode; kz_log("display: %s", told == 0 ? careful && !present_free ? "each frame is shown at once, until the game is started again: the display had stopped giving images back" : "each frame is shown at once (UNCAPPED)" : told == 1 ? "the newest frame is shown at each refresh" : "frames wait for the refresh"); } }
     VkSurfaceFullScreenExclusiveInfoEXT fe{ VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_INFO_EXT }; VkSurfaceFullScreenExclusiveWin32InfoEXT fw{ VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_WIN32_INFO_EXT };
     // The driver takes the monitor by itself while the window covers it and is in front (ALLOWED). Taking it explicitly (APPLICATION_CONTROLLED) was refused by NVIDIA's driver 621 with
     // VK_ERROR_INITIALIZATION_FAILED, also with the window at the monitor's size and in front.
@@ -366,7 +383,7 @@ static void swap_create() {
             const VkFullScreenExclusiveEXT keep = fe.fullScreenExclusive; fe.fullScreenExclusive = VK_FULL_SCREEN_EXCLUSIVE_APPLICATION_CONTROLLED_EXT; if (surface_caps2 && surface_caps2(vk.phys, &si, &c2) == VK_SUCCESS) { exclusive_told = 2; kz_log("display: fullscreen; the driver %s", fc.fullScreenExclusiveSupported ? "can take the monitor for the game alone" : "cannot take the monitor for the game alone: it is borderless"); } fe.fullScreenExclusive = keep; }
     }
     VkSwapchainKHR old = swap; const VkResult sr = vkCreateSwapchainKHR(vk.dev, &ci, nullptr, &swap);
-    if (sr == VK_ERROR_SURFACE_LOST_KHR) { swap = old; surface_again(); return; } VKC(sr); if (old) vkDestroySwapchainKHR(vk.dev, old, nullptr);
+    if (sr == VK_ERROR_SURFACE_LOST_KHR) { swap = old; surface_again(); return; } VKC(sr); if (old && !failed) vkDestroySwapchainKHR(vk.dev, old, nullptr); if (failed) { if (old) left_alone.push_back(old); sem_render.clear(); } /* the display may still hold them */
     vkGetSwapchainImagesKHR(vk.dev, swap, &n, nullptr); swap_images.resize(n); vkGetSwapchainImagesKHR(vk.dev, swap, &n, swap_images.data());
     if (!over_rp) { TargetKey k; k.color[0] = (u16)VK_FORMAT_B8G8R8A8_UNORM; over_rp = render_pass(k); } if (swap_hdr && !hdr_rp) { TargetKey k; k.color[0] = (u16)VK_FORMAT_A2B10G10R10_UNORM_PACK32; hdr_rp = render_pass(k); } // the same pass the overlay pipelines are made for
     for (auto f : swap_fbs) vkDestroyFramebuffer(vk.dev, f, nullptr); for (auto v : swap_views) vkDestroyImageView(vk.dev, v, nullptr); swap_fbs.clear(); swap_views.clear();
@@ -374,7 +391,7 @@ static void swap_create() {
         VkFramebufferCreateInfo fc{ VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO }; fc.renderPass = swap_hdr ? hdr_rp : over_rp; fc.attachmentCount = 1; fc.pAttachments = &v; fc.width = swap_w; fc.height = swap_h; fc.layers = 1; VkFramebuffer fb; VKC(vkCreateFramebuffer(vk.dev, &fc, nullptr, &fb)); swap_fbs.push_back(fb); }
     page_drop();
     VkSemaphoreCreateInfo si{ VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO }; while (sem_render.size() < n) { VkSemaphore s; VKC(vkCreateSemaphore(vk.dev, &si, nullptr, &s)); sem_render.push_back(s); }
-    if (pace_on()) { { std::lock_guard g(show_lock); fetch = true; } show_cv.notify_all(); if (!shower.joinable()) shower = std::thread(shower_main); }
+    if (pace_on()) { std::lock_guard g(show_lock); fetch = true; }
 }
 
 // ---- recorder
@@ -429,29 +446,46 @@ static void record_draws(VkCommandBuffer cb, Batch& b) {
 }
 static void show(u32 image, bool theirs = false) { // theirs: from the shower, which leaves what follows from a failure to the recorder
     VkPresentInfoKHR p{ VK_STRUCTURE_TYPE_PRESENT_INFO_KHR }; p.waitSemaphoreCount = 1; p.pWaitSemaphores = &sem_render[image]; p.swapchainCount = 1; p.pSwapchains = &swap; p.pImageIndices = &image;
-    const u64 shown_at = gcm_time_ns(); VkResult r; { std::lock_guard h(queue_lock); const u64 t0 = gcm_time_ns(); r = vkQueuePresentKHR(vk.queue, &p); pace_note(6, gcm_time_ns() - t0); } if (const u64 took = gcm_time_ns() - shown_at; took > 3000000) { timeline("present", (u32)r, (u32)took); static u32 n; if (++n <= 20 || n % 100 == 0) kz_log("display: showing a frame took %.1f ms (%u, window %s)", took / 1e6, n, GetForegroundWindow() == window ? "in front" : "not in front"); } if (static const bool lat = getenv("KZ_LATENCY") != nullptr; lat) { LARGE_INTEGER q; QueryPerformanceCounter(&q); kz_log("lat present %lld", q.QuadPart); } /* KZ_LATENCY: when each frame went to the screen */ if (theirs && r < 0 && r != VK_ERROR_OUT_OF_DATE_KHR && r != VK_ERROR_SURFACE_LOST_KHR && r != VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT) VKC(r); else if (theirs) { if (r == VK_ERROR_SURFACE_LOST_KHR || r == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT) show_result = r; else if (r >= 0) surface_lost_in_a_row = 0; } else if (r == VK_ERROR_SURFACE_LOST_KHR) surface_again(); else if (r == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT) swap_again = true; else if (r < 0 && r != VK_ERROR_OUT_OF_DATE_KHR) VKC(r); else if (r >= 0) { surface_lost_in_a_row = 0; if (r == VK_SUCCESS) early_acquire(); }
+    const u64 shown_at = gcm_time_ns(); VkResult r; { std::lock_guard h(queue_lock); const InDriver in; if (display_dead(16)) { static u32 away = window_away; while (display_dead(16) && window_away == away) Sleep(1); } /* tests */ const u64 t0 = gcm_time_ns(); r = vkQueuePresentKHR(vk.queue, &p); pace_note(6, gcm_time_ns() - t0); } if (const u64 took = gcm_time_ns() - shown_at; took > 3000000) { timeline("present", (u32)r, (u32)took); static u32 n; if (++n <= 20 || n % 100 == 0) kz_log("display: showing a frame took %.1f ms (%u, window %s)", took / 1e6, n, GetForegroundWindow() == window ? "in front" : "not in front"); } if (static const bool lat = getenv("KZ_LATENCY") != nullptr; lat) { LARGE_INTEGER q; QueryPerformanceCounter(&q); kz_log("lat present %lld", q.QuadPart); } /* KZ_LATENCY: when each frame went to the screen */ if (theirs && r < 0 && r != VK_ERROR_OUT_OF_DATE_KHR && r != VK_ERROR_SURFACE_LOST_KHR && r != VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT) VKC(r); else if (theirs) { if (r == VK_ERROR_SURFACE_LOST_KHR || r == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT) { std::lock_guard g(show_lock); fetch = false; rebuild = true; lost |= r == VK_ERROR_SURFACE_LOST_KHR; } else if (r >= 0) surface_lost_in_a_row = 0; } else if (r == VK_ERROR_SURFACE_LOST_KHR) surface_again(); else if (r == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT) swap_again = true; else if (r < 0 && r != VK_ERROR_OUT_OF_DATE_KHR) VKC(r); else if (r >= 0) { surface_lost_in_a_row = 0; if (r == VK_SUCCESS) early_acquire(); }
+}
+// A picture that is not done after 3 s: what the GPU has of each batch. Each writes the time when the GPU begins with it and when it is through; an old time means that it has not come to it. The first one not through that was
+// never begun: the GPU waits for something (the display); begun: it is stuck in this one's work.
+static void stuck_told(const Batch& s) {
+    kz_log("gpu: a picture is not done after 3 s: batch %llu, %u passes, %u draws, window %s", (unsigned long long)s.id, (u32)s.passes.size(), (u32)s.draws.size(), GetForegroundWindow() == window ? "in front" : "not in front");
+    const u64 from = finished + 1; u32 told = 0; for (u64 id = from; id < from + BATCHES && told < 6; id++) { const Batch& b = batches[id % BATCHES]; if (b.id != id || !b.submitted.load() || vkGetFenceStatus(vk.dev, b.fence) == VK_SUCCESS) continue; told++; u64 t0 = 0, t1 = 0;
+        const bool h0 = vkGetQueryPoolResults(vk.dev, b.times, 0, 1, 8, &t0, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && t0 != b.began, h1 = vkGetQueryPoolResults(vk.dev, b.times, 1, 1, 8, &t1, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && t1 != b.ended;
+        kz_log("gpu:   batch %llu, %u passes%s: %s", (unsigned long long)id, (u32)b.passes.size(), b.present.src ? ", shown" : "", !h0 ? "not begun, the GPU waits" : h1 ? "through, but its end was not told" : "begun and not through, the GPU is stuck in it"); }
+}
+static bool in_front() { static const bool test = getenv("KZ_DISPLAY_DEAD") != nullptr; return test || GetForegroundWindow() == window; }
+static void swap_make() { // the shower: what the recorder asked for, or what a failure needs
+    bool l; { std::lock_guard g(show_lock); rebuild = false; l = lost; lost = false; fetch = false; hdr_asked = asked.hdr; } const u64 t0 = gcm_time_ns(); const bool after = failed;
+    { const InDriver in; if (l) surface_again(); swap_create(); } failed = false; if (after) kz_log("display: the new swapchain is there after %.1f ms", (gcm_time_ns() - t0) / 1e6);
+    const bool none = !swap; { std::lock_guard g(show_lock); dark = !none && !(swap_w && swap_h); if (none) rebuild = true; } show_cv.notify_all(); if (none) Sleep(5); // the surface was lost again
 }
 static void shower_main() {
-    SetThreadDescription(GetCurrentThread(), L"gpu shower"); SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL); static const u64 spin = cpu_count() >= 12 ? 500000 : 150000; // ns; it sleeps nearly all the time
+    is_shower = true; SetThreadDescription(GetCurrentThread(), L"gpu shower"); SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL); static const u64 spin = cpu_count() >= 12 ? 500000 : 150000; // ns; it sleeps nearly all the time
     const HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     for (;;) {
         auto wanted = [] { return fetch && free_images.empty(); }; // two ahead, or more images, gained nothing
-        ToShow s; bool ask = false; { std::unique_lock g(show_lock); show_busy = false; show_cv.notify_all(); show_cv.wait(g, [&] { return show_quit || !to_show.empty() || wanted(); }); if (to_show.empty() && show_quit) return; show_busy = true; if (to_show.empty()) ask = true; else { s = to_show.front(); to_show.pop_front(); } }
+        ToShow s; bool ask = false, make = false; { std::unique_lock g(show_lock); show_busy = false; show_cv.notify_all(); show_cv.wait(g, [&] { return show_quit || !to_show.empty() || (rebuild && !held) || wanted(); }); if (to_show.empty() && show_quit) { shower_gone = true; g.unlock(); show_cv.notify_all(); return; } show_busy = true; if (to_show.empty()) ask = true; else { s = to_show.front(); to_show.pop_front(); } make = ask && rebuild && !held; }
+        if (make) { swap_make(); continue; }
         if (ask) {
             auto nap = [&] { LARGE_INTEGER t; t.QuadPart = -1500; if (timer && SetWaitableTimer(timer, &t, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(timer, INFINITE); else Sleep(1); }; // 0.15 ms
             Free f{ ~0u, VK_NULL_HANDLE, 0 }; { std::lock_guard g(show_lock); if (!asked_images.empty()) f = asked_images.front(); else if (!spare_fences.empty()) { f.came = spare_fences.back(); spare_fences.pop_back(); } }
             if (f.asked) { // asked for: is it free yet?
                 static const u64 stuck = [] { const char* e = getenv("KZ_ACQUIRE_STUCK"); return e ? strtoull(e, nullptr, 10) : ~0ull; }(); static u64 asked_n = 0, asked_last = 0; if (f.asked != asked_last) { asked_last = f.asked; asked_n++; } // tests: the display never gives this one back
-                const VkResult r = asked_n == stuck ? VK_NOT_READY : vkGetFenceStatus(vk.dev, f.came); if (r == VK_SUCCESS) { std::lock_guard g(show_lock); asked_images.pop_front(); free_images.push_back(f); continue; } if (r < 0) VKC(r);
-                if (gcm_time_ns() - f.asked > 2000000000ull) { static u32 n; if (++n <= 20 || n % 100 == 0) kz_log("display: it did not give an image back within 2 s (%u, window %s): a new swapchain", n, GetForegroundWindow() == window ? "in front" : "not in front"); std::lock_guard g(show_lock); fetch = false; show_result = VK_ERROR_OUT_OF_DATE_KHR; continue; }
+                const VkResult r = asked_n == stuck || display_dead(2) ? VK_NOT_READY : vkGetFenceStatus(vk.dev, f.came); if (r == VK_SUCCESS) { in_a_row_told = false; if (in_a_row && gcm_time_ns() - dry_at > 10000000000ull) { dry = 0; in_a_row = 0; kz_log("display: images have come back for 10 s"); if (left_alone.size() > 4) { const InDriver in; for (auto x : left_alone) vkDestroySwapchainKHR(vk.dev, x, nullptr); left_alone.clear(); } } std::lock_guard g(show_lock); asked_images.pop_front(); free_images.push_back(f); continue; } if (r < 0) VKC(r);
+                static bool front_then; if (const u64 for_ = gcm_time_ns() - f.asked; for_ > (in_a_row < 5 ? 1000000000ull : 10000000000ull) && (in_a_row < 10 || front_then != in_front())) { // each leaves the images of one behind: ten, then only when the window comes to the front or leaves it (a screen that is off for hours)
+                    in_a_row++; in_a_row_told = true; front_then = in_front(); static u32 n; const bool front = in_front(); if (front) { careful = true; dry++; } dry_at = gcm_time_ns(); if (++n <= 20 || n % 100 == 0) kz_log("display: it did not give an image back within %.0f s (%u, window %s): a new swapchain%s", for_ / 1e9, n, front ? "in front" : "not in front", front && dry > 1 && dry <= 5 ? ", and the window goes away and comes back" : "");
+                    if (front && dry > 1 && dry <= 5) { const u32 away = window_away; PostMessageW(window, WM_AWAY, 0, 0); for (u32 i = 0; i < 100 && (window_away == away || IsIconic(window)); i++) Sleep(10); } failed = true; std::lock_guard g(show_lock); fetch = false; rebuild = true; continue; }
                 nap(); continue; }
             if (!f.came) { VkFenceCreateInfo fi{ VK_STRUCTURE_TYPE_FENCE_CREATE_INFO }; VKC(vkCreateFence(vk.dev, &fi, nullptr, &f.came)); } else VKC(vkResetFences(vk.dev, 1, &f.came));
-            const VkResult r = vkAcquireNextImageKHR(vk.dev, swap, 0, VK_NULL_HANDLE, f.came, &f.image); f.asked = gcm_time_ns();
+            VkResult r; { const InDriver in; r = vkAcquireNextImageKHR(vk.dev, swap, 0, VK_NULL_HANDLE, f.came, &f.image); } f.asked = gcm_time_ns();
             { std::lock_guard g(show_lock); if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) { asked_images.push_back(f); continue; } spare_fences.push_back(f.came); }
             if (r == VK_TIMEOUT || r == VK_NOT_READY) nap();
-            else { if (r != VK_ERROR_OUT_OF_DATE_KHR && r != VK_ERROR_SURFACE_LOST_KHR && r != VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT) VKC(r); std::lock_guard g(show_lock); fetch = false; show_result = r; } // the recorder makes a new swapchain
+            else { if (r != VK_ERROR_OUT_OF_DATE_KHR && r != VK_ERROR_SURFACE_LOST_KHR && r != VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT) VKC(r); std::lock_guard g(show_lock); fetch = false; rebuild = true; lost |= r == VK_ERROR_SURFACE_LOST_KHR; }
             continue; }
-        for (u32 n = 1;; n++) { const VkResult r = vkWaitForFences(vk.dev, 1, &s.b->fence, VK_TRUE, 1000000000ull); if (r == VK_SUCCESS) break; if (r < 0) VKC(r); if (n == 3) kz_log("gpu: a picture is not done after 3 s: batch %llu, %u passes, %u draws, window %s", (unsigned long long)s.b->id, (u32)s.b->passes.size(), (u32)s.b->draws.size(), GetForegroundWindow() == window ? "in front" : "not in front"); if (n == 10) kz_fatal(nullptr, "vulkan: the GPU did not finish a picture in 10 s"); }
+        for (u32 n = 1;; n++) { const VkResult r = vkWaitForFences(vk.dev, 1, &s.b->fence, VK_TRUE, 1000000000ull); if (r == VK_SUCCESS) break; if (r < 0) VKC(r); if (n == 3) stuck_told(*s.b); if (n == 10) kz_fatal(nullptr, "vulkan: the GPU did not finish a picture in 10 s"); }
         s.b->shown = true; s.b->shown.notify_all(); // its fence may be used again
         const u64 ready = gcm_time_ns(), due = pace_due(s.world, ready); pace_note(4, s.world);
         for (u64 now; (now = gcm_time_ns()) < due;) { const u64 left = due - now; if (left > spin + 100000 && timer) { LARGE_INTEGER t; t.QuadPart = -(LONGLONG)((left - spin) / 100); if (SetWaitableTimer(timer, &t, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(timer, INFINITE); } else _mm_pause(); }
@@ -486,12 +520,14 @@ static void record(Batch& b) {
     VKC(vkEndCommandBuffer(cb)); delete parts; cb = b.cb; VKC(vkBeginCommandBuffer(cb, &bi)); { Slow t("draws recorded", (u32)b.draws.size()); record_draws(cb, b); }
     VkSubmitInfo si{ VK_STRUCTURE_TYPE_SUBMIT_INFO }; VkCommandBuffer cbs[2] = { b.pre_cb, b.cb }; si.commandBufferCount = 2; si.pCommandBuffers = cbs; u32 image = ~0u; VkSemaphore acquire = VK_NULL_HANDLE;
     if (b.present.src && surface) {
-        if (const int r = show_result.exchange(0)) { if (r == VK_ERROR_SURFACE_LOST_KHR) surface_again(); else swap_again = true; } // what the shower met
-        static u32 shown; u32 want = win_size; if (!swap || want != shown || swap_again.exchange(false) || b.present.hdr != hdr_asked || present_free != (port_settings().fps == -1)) { hdr_asked = b.present.hdr; swap_create(); shown = want; }
+        static u32 shown; u32 want = win_size; if (pace_on()) {
+            const bool free = port_settings().fps == -1, again = swap_again.exchange(false); { std::lock_guard g(show_lock); if (!asked.any || again || asked.size != want || asked.hdr != b.present.hdr || asked.free != free) { asked = { want, b.present.hdr, free, true }; rebuild = true; dry_now = in_a_row_told; show_cv.notify_all(); } }
+            if (!shower.joinable()) shower = std::thread(shower_main);
+        } else if (!swap || want != shown || swap_again.exchange(false) || b.present.hdr != hdr_asked || present_free != (port_settings().fps == -1)) { hdr_asked = b.present.hdr; swap_create(); shown = want; }
         if (swap_w && swap_h && early_image.image != ~0u) { image = early_image.image; acquire = early_image.ready; early_image.image = ~0u; }
-        else if (swap_w && swap_h) {
-            static const u64 patience = [] { const char* e = getenv("KZ_ACQUIRE_WAIT"); return e ? (u64)(atof(e) * 1e6) : 1000000000ull; }(); const u64 asked = gcm_time_ns(); VkResult r = next_image(patience, &acquire, &image); pace_note(8, gcm_time_ns() - asked); if (const u64 took = gcm_time_ns() - asked; took > (pace_on() ? 12000000u : 3000000u)) { timeline("acquire", (u32)r, (u32)took); static u32 n; if (++n <= 20 || n % 100 == 0) kz_log("display: %.1f ms for a free image (%u, result %d, window %s)", took / 1e6, n, r, GetForegroundWindow() == window ? "in front" : "not in front"); }
-            if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT) { shown = ~0u; image = ~0u; } else if (r == VK_ERROR_SURFACE_LOST_KHR) { surface_again(); image = ~0u; } else if (r == VK_TIMEOUT || r == VK_NOT_READY) image = ~0u; else if (r < 0) VKC(r);
+        else if (pace_on() || (swap_w && swap_h)) {
+            static const u64 patience = [] { const char* e = getenv("KZ_ACQUIRE_WAIT"); return e ? (u64)(atof(e) * 1e6) : 250000000ull; }(); const u64 asked = gcm_time_ns(); VkResult r = next_image(patience, &acquire, &image); pace_note(8, gcm_time_ns() - asked); if (const u64 took = gcm_time_ns() - asked; took > (pace_on() ? 12000000u : 3000000u)) { timeline("acquire", (u32)r, (u32)took); static u32 n; if (++n <= 20 || n % 100 == 0) kz_log("display: %.1f ms for a free image (%u, result %d, window %s)", took / 1e6, n, r, GetForegroundWindow() == window ? "in front" : "not in front"); }
+            if (pace_on() ? r != VK_SUCCESS : r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT) { shown = ~0u; image = ~0u; } else if (r == VK_ERROR_SURFACE_LOST_KHR) { surface_again(); image = ~0u; } else if (r == VK_TIMEOUT || r == VK_NOT_READY) image = ~0u; else if (r < 0) VKC(r);
         }
     }
     if (image != ~0u) {
@@ -509,7 +545,7 @@ static void record(Batch& b) {
             const s32 cut = std::max(1, (s32)std::lround(r.extent.width * 2.f / 640));
             for (u32 e = 0; e < 2; e++) { VkImageBlit& a = eyes[e], & c = eyes[2 + e]; const s32 left = a.dstOffsets[0].x, right = a.dstOffsets[1].x, n = std::max(1, (s32)std::lround((right - left) * (float)cut / r.extent.width)); if (right - left <= n) break; c = a; const u32 out = e ? 0 : 1, in = 1 - out; const s32 way = e ? 1 : -1; // out: the end that is cut off
                 a.srcOffsets[out].x += way * cut; a.dstOffsets[out].x += way * n; c.srcOffsets[in].x = a.srcOffsets[out].x + way; c.srcOffsets[out].x = a.srcOffsets[out].x; c.dstOffsets[in].x = a.dstOffsets[out].x; blits = 3 + e; } }
-        const bool hdr = swap_hdr && b.present.hdr && image < swap_fbs.size(); if (!hdr && !swap_hdr) { const bool read = b.present.hdr && !b.present.hdr_page; // the screen stopped taking HDR after this frame was made: its picture is laid out for hdr.frag
+        const bool hdr = swap_hdr && b.present.hdr && image < swap_fbs.size(), colours = b.present.colours != 1 && image < swap_fbs.size(); if (!hdr && !swap_hdr && !colours) { const bool read = b.present.read; // the screen stopped taking HDR after this frame was made: its picture is laid out for hdr.frag
             auto turn = [&](VkImageLayout from, VkImageLayout l, VkPipelineStageFlags s0, VkPipelineStageFlags s1, VkAccessFlags to) { VkImageMemoryBarrier q{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER }; q.srcQueueFamilyIndex = q.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED; q.image = b.present.src->i; q.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS }; q.oldLayout = from; q.newLayout = l; q.dstAccessMask = to; vkCmdPipelineBarrier(cb, s0, s1, 0, 0, nullptr, 0, nullptr, 1, &q); };
             if (read) turn(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
             vkCmdBlitImage(cb, b.present.src->i, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, t, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, blits, eyes, VK_FILTER_LINEAR);
@@ -538,28 +574,37 @@ static void record(Batch& b) {
                 vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout, SET_TEX, 1, &v.set, 0, nullptr);
                 UtilPush push; push.color[0] = (float)(v.x - v.sx); push.color[1] = (float)(v.y - v.sy); push.color[2] = v.fade; vkCmdPushConstants(cb, pipe_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push); vkCmdDraw(cb, 3, 1, 0, 0);
             } };
+        auto coloured = [&](bool alpha) { // SATURATION: what the copy would have put there, drawn with glsl/saturation.frag
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, b.present.colours_pipe); vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout, SET_TEX, 1, &b.present.hdr_set, 0, nullptr);
+            for (u32 i = 0; i < blits; i++) { const VkOffset3D* s = eyes[i].srcOffsets, * d = eyes[i].dstOffsets; const s32 x0 = std::max(d[0].x, 0), y0 = std::max(d[0].y, 0), x1 = std::min(d[1].x, (s32)swap_w), y1 = std::min(d[1].y, (s32)swap_h); if (x1 <= x0 || y1 <= y0) continue;
+                VkViewport vp{ (float)x0, (float)y0, (float)(x1 - x0), (float)(y1 - y0), 0, 1 }; VkRect2D sc{ { x0, y0 }, { (u32)(x1 - x0), (u32)(y1 - y0) } }; vkCmdSetViewport(cb, 0, 1, &vp); vkCmdSetScissor(cb, 0, 1, &sc);
+                struct { s32 at[2], size[2]; float src[4], how[4]; } push{ { d[0].x, d[0].y }, { d[1].x - d[0].x, d[1].y - d[0].y }, { (float)s[0].x, (float)s[0].y, (float)(s[1].x - s[0].x), (float)(s[1].y - s[0].y) }, { b.present.colours, alpha ? 1.f : 0.f, 0, 0 } }; vkCmdPushConstants(cb, pipe_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push); vkCmdDraw(cb, 3, 1, 0, 0); } };
         if (hdr) { // the picture drawn onto the screen with glsl/hdr.frag; with something over it, both are put together on `page` first, whose alpha then says for the lot what is HUD
             if (hdr_metadata && hdr_told != b.present.peak) { hdr_told = b.present.peak; VkHdrMetadataEXT d{ VK_STRUCTURE_TYPE_HDR_METADATA_EXT }; d.displayPrimaryRed = { .708f, .292f }; d.displayPrimaryGreen = { .170f, .797f }; d.displayPrimaryBlue = { .131f, .046f }; d.whitePoint = { .3127f, .3290f }; d.maxLuminance = d.maxContentLightLevel = b.present.peak; d.maxFrameAverageLightLevel = b.present.white; hdr_metadata(vk.dev, 1, &swap, &d); }
             VkDescriptorSet from = b.present.hdr_set; s32 px = x, py = y, pw = w, ph = h; float sw = (float)r.extent.width, sh = (float)r.extent.height;
             if (b.present.hdr_page) { if (!page.i) page_make(); to(page.i, VK_IMAGE_LAYOUT_UNDEFINED, L_DST, S_READ, 0, S_COPY, VK_ACCESS_TRANSFER_WRITE_BIT); vkCmdClearColorImage(cb, page.i, L_DST, &black, 1, &m.subresourceRange); to(page.i, L_DST, L_DST, S_COPY, VK_ACCESS_TRANSFER_WRITE_BIT, S_COPY, VK_ACCESS_TRANSFER_WRITE_BIT);
-                vkCmdBlitImage(cb, b.present.src->i, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, page.i, L_DST, blits, eyes, VK_FILTER_LINEAR); to(page.i, L_DST, L_DRAW, S_COPY, VK_ACCESS_TRANSFER_WRITE_BIT, S_DRAW, A_DRAW); begin(over_rp, page.fb); lay(); vkCmdEndRenderPass(cb); to(page.i, L_DRAW, L_READ, S_DRAW, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, S_READ, VK_ACCESS_SHADER_READ_BIT);
+                if (!colours) vkCmdBlitImage(cb, b.present.src->i, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, page.i, L_DST, blits, eyes, VK_FILTER_LINEAR); to(page.i, L_DST, L_DRAW, S_COPY, VK_ACCESS_TRANSFER_WRITE_BIT, S_DRAW, A_DRAW); begin(over_rp, page.fb); if (colours) coloured(true); if (!over.empty()) lay(); vkCmdEndRenderPass(cb); to(page.i, L_DRAW, L_READ, S_DRAW, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, S_READ, VK_ACCESS_SHADER_READ_BIT);
                 from = page.set; px = py = 0; pw = (s32)swap_w; ph = (s32)swap_h; sw = (float)swap_w; sh = (float)swap_h; }
             to(t, L_DST, L_DRAW, S_COPY, VK_ACCESS_TRANSFER_WRITE_BIT, S_DRAW, A_DRAW); begin(hdr_rp, swap_fbs[image]);
             const s32 x0 = std::max(x, 0), y0 = std::max(y, 0); const VkRect2D whole{ { x0, y0 }, { (u32)(std::min(x + w, (s32)swap_w) - x0), (u32)(std::min(y + h, (s32)swap_h) - y0) } }; VkViewport vp{ (float)px, (float)py, (float)pw, (float)ph, 0, 1 };
             vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, b.present.hdr_pipe); vkCmdSetViewport(cb, 0, 1, &vp); vkCmdSetScissor(cb, 0, 1, &whole); vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout, SET_TEX, 1, &from, 0, nullptr);
-            struct { s32 at[2], size[2]; float src[4], light[4]; } push{ { px, py }, { pw, ph }, { sw, sh, 1, 0 }, { b.present.white, b.present.peak / b.present.white, b.present.scene ? 1.f : 0.f, (float)(b.id % 64) } }; vkCmdPushConstants(cb, pipe_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push); vkCmdDraw(cb, 3, 1, 0, 0);
+            struct { s32 at[2], size[2]; float src[4], light[4]; } push{ { px, py }, { pw, ph }, { sw, sh, b.present.hdr_page ? 1 : b.present.colours, 0 }, { b.present.white, b.present.peak / b.present.white, b.present.scene ? 1.f : 0.f, (float)(b.id % 64) } }; vkCmdPushConstants(cb, pipe_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push); vkCmdDraw(cb, 3, 1, 0, 0);
             vkCmdEndRenderPass(cb); to(t, L_DRAW, L_SHOW, S_DRAW, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, S_END, 0);
-        } else if (!over.empty() && !swap_hdr) { to(t, L_DST, L_DRAW, S_COPY, VK_ACCESS_TRANSFER_WRITE_BIT, S_DRAW, A_DRAW); begin(over_rp, swap_fbs[image]); lay(); vkCmdEndRenderPass(cb); to(t, L_DRAW, L_SHOW, S_DRAW, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, S_END, 0); }
+        } else if ((colours || !over.empty()) && !swap_hdr) { to(t, L_DST, L_DRAW, S_COPY, VK_ACCESS_TRANSFER_WRITE_BIT, S_DRAW, A_DRAW); begin(over_rp, swap_fbs[image]); if (colours) coloured(false); if (!over.empty()) lay(); vkCmdEndRenderPass(cb); to(t, L_DRAW, L_SHOW, S_DRAW, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, S_END, 0); }
         else to(t, L_DST, L_SHOW, S_COPY, VK_ACCESS_TRANSFER_WRITE_BIT, S_END, 0);
         if (screen_shot()) shot_copy(cb, t);
     }
     vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, b.times, 1); VKC(vkEndCommandBuffer(cb)); static const VkPipelineStageFlags at = VK_PIPELINE_STAGE_TRANSFER_BIT;
     if (image != ~0u) { si.waitSemaphoreCount = acquire ? 1 : 0; si.signalSemaphoreCount = 1; si.pWaitSemaphores = &acquire; si.pWaitDstStageMask = &at; si.pSignalSemaphores = &sem_render[image]; }
+    if (static const char* const e = getenv("KZ_GPU_WAITS"); e && image != ~0u && gcm_flips() >= strtoull(e, nullptr, 10)) { // tests: from this flip on the GPU waits for something that never comes, as for the display up to 1.0.5
+        static VkSemaphore none; static const u64 one = 1; static VkTimelineSemaphoreSubmitInfo tl{ VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO }; static const VkPipelineStageFlags all = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+        if (!none) { VkSemaphoreTypeCreateInfo ty{ VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO }; ty.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE; VkSemaphoreCreateInfo n{ VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &ty }; VKC(vkCreateSemaphore(vk.dev, &n, nullptr, &none)); kz_log("test: the GPU waits from here on"); }
+        tl.waitSemaphoreValueCount = 1; tl.pWaitSemaphoreValues = &one; si.pNext = &tl; si.waitSemaphoreCount = 1; si.pWaitSemaphores = &none; si.pWaitDstStageMask = &all; }
     VKC(vkResetFences(vk.dev, 1, &b.fence)); { Slow t("queue submit", 0); const u64 t0 = gcm_time_ns(); std::lock_guard g(queue_lock); pace_note(7, gcm_time_ns() - t0); VKC(vkQueueSubmit(vk.queue, 1, &si, b.fence)); } if (screen_shot()) shot_write(b.present);
     if (static const bool log = getenv("KZ_PRESENT_LOG") != nullptr; log && image != ~0u) { LARGE_INTEGER q; QueryPerformanceCounter(&q); kz_log("present %lld", q.QuadPart); } // pacing measurements
     if (image != ~0u && !pace_on()) show(image);
     else if (image != ~0u) {
-        b.shown = false; { std::lock_guard g(show_lock); to_show.push_back({ image, b.present.world, &b }); } show_cv.notify_all(); }
+        b.shown = false; { std::lock_guard g(show_lock); held = false; to_show.push_back({ image, b.present.world, &b }); } show_cv.notify_all(); }
 }
 static void recorder_main() {
     SetThreadDescription(GetCurrentThread(), L"gpu recorder"); thread_critical(); thread_role('r');
@@ -621,7 +666,7 @@ void vk_init(const InitOptions& o) {
 
     float prio = 1; VkDeviceQueueCreateInfo qi{ VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO }; qi.queueFamilyIndex = vk.family; qi.queueCount = 1; qi.pQueuePriorities = &prio;
     VkDeviceCreateInfo di{ VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO }; di.queueCreateInfoCount = 1; di.pQueueCreateInfos = &qi; di.enabledExtensionCount = (u32)ext.size(); di.ppEnabledExtensionNames = ext.data(); di.pEnabledFeatures = &f; void* chain = nullptr; if (vk.eds) { ed.pNext = chain; chain = &ed; } if (vk.conditional) { cr.pNext = chain; chain = &cr; } if (vk.halves) { gl.pNext = chain; chain = &gl; } di.pNext = chain;
-    VKC(vkCreateDevice(vk.phys, &di, nullptr, &vk.dev)); vkGetDeviceQueue(vk.dev, vk.family, 0, &vk.queue); if (metadata) hdr_metadata = (PFN_vkSetHdrMetadataEXT)vkGetDeviceProcAddr(vk.dev, "vkSetHdrMetadataEXT");
+    if (VkPhysicalDeviceTimelineSemaphoreFeatures tl{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES, (void*)di.pNext, VK_TRUE }; getenv("KZ_GPU_WAITS")) { di.pNext = &tl; VKC(vkCreateDevice(vk.phys, &di, nullptr, &vk.dev)); } else VKC(vkCreateDevice(vk.phys, &di, nullptr, &vk.dev)); vkGetDeviceQueue(vk.dev, vk.family, 0, &vk.queue); if (metadata) hdr_metadata = (PFN_vkSetHdrMetadataEXT)vkGetDeviceProcAddr(vk.dev, "vkSetHdrMetadataEXT");
     if (exclusive_ok) surface_caps2 = (PFN_vkGetPhysicalDeviceSurfaceCapabilities2KHR)vkGetInstanceProcAddr(vk.inst, "vkGetPhysicalDeviceSurfaceCapabilities2KHR");
     if (vk.conditional) { vk.BeginConditional = (PFN_vkCmdBeginConditionalRenderingEXT)vkGetDeviceProcAddr(vk.dev, "vkCmdBeginConditionalRenderingEXT"); vk.EndConditional = (PFN_vkCmdEndConditionalRenderingEXT)vkGetDeviceProcAddr(vk.dev, "vkCmdEndConditionalRenderingEXT"); }
 #define FN(x) vk.x = (PFN_vkCmd##x##EXT)vkGetDeviceProcAddr(vk.dev, "vkCmd" #x "EXT")
@@ -655,7 +700,9 @@ void vk_init(const InitOptions& o) {
     quit = false; recorder = std::thread(recorder_main); batch_open();
 }
 void vk_shutdown() {
-    batch_wait(cur->id); { std::lock_guard g(work_mutex); quit = true; } work_cv.notify_all(); recorder.join(); show_all(); if (shower.joinable()) { { std::lock_guard g(show_lock); show_quit = true; } show_cv.notify_all(); shower.join(); } vkDeviceWaitIdle(vk.dev);
+    batch_wait(cur->id); { std::lock_guard g(work_mutex); quit = true; } work_cv.notify_all(); recorder.join();
+    if (shower.joinable()) { bool idle; { std::unique_lock g(show_lock); fetch = rebuild = false; show_quit = true; show_cv.notify_all(); idle = show_cv.wait_for(g, std::chrono::seconds(3), [] { return shower_gone; }); }
+        if (!idle) { kz_log("display: the driver has not come back; the game ends without waiting for it"); shower.detach(); return; } shower.join(); } vkDeviceWaitIdle(vk.dev);
 }
 }
 void display_mode_changed() { rsx::display_mode_post(); } void picture_shape_changed() { rsx::picture_shape_post(); }

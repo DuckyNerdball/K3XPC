@@ -7,4 +7,5 @@ void display_window(void* window); // the game window (vk.cpp); the monitor it i
 void display_size(int& w, int& h); // that monitor's mode in pixels, looked up once a second; 0 while unknown. Any thread
 double display_hz();                // the refresh of that monitor's mode (the highest for a variable refresh); 0 while unknown. Any thread
 double display_follow(bool* sync);  // the same, after looking which monitor the window is on now; sync: its blanks can be followed (a fixed refresh). The vertical blank thread only
+bool display_dead(int what);        // tests
 bool display_wait();                // waits for that monitor's next refresh; false when the system cannot tell it. The vertical blank thread only

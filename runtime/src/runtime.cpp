@@ -2,6 +2,7 @@
 #include "runtime.h"
 #include "cpus.h"
 #include "gcm.h"
+#include "port_text.h"
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
@@ -10,7 +11,12 @@
 #include <atomic>
 #include <cstdarg>
 #include <cstdio>
+#include <csignal>
 #include <cstdlib>
+#include <exception>
+#include <new.h>
+#include <stdexcept>
+#include <utility>
 #include <map>
 #include <mutex>
 #include <condition_variable>
@@ -76,6 +82,19 @@ static void dump(PPUContext& c) {
     }
 }
 
+// Running out of memory. The memory the PC has and what is left of it: at the start and at every end by a failure. A little is kept back, so that there is room to say so.
+static std::atomic<bool> no_memory{ false }; static void* spare = VirtualAlloc(nullptr, 24 << 20, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE); static void spare_give() { if (void* s = std::exchange(spare, nullptr)) VirtualFree(s, 0, MEM_RELEASE); }
+struct MemoryLeft { u64 all, free, limit, left; }; static MemoryLeft memory_left() { MEMORYSTATUSEX m{ sizeof m }; GlobalMemoryStatusEx(&m); return { m.ullTotalPhys >> 20, m.ullAvailPhys >> 20, m.ullTotalPageFile >> 20, m.ullAvailPageFile >> 20 }; }
+static bool playing = false; // the game itself, not the launcher or the preparing of shaders
+void memory_log() { playing = true; const MemoryLeft m = memory_left(); kz_log("memory: %llu MB, %llu free; with the page file %llu MB, %llu left", m.all, m.free, m.limit, m.left); }
+static void memory_told() { // after the reason has been written
+    const MemoryLeft m = memory_left(); spare_give(); fprintf(stderr, "  memory: %llu MB, %llu free; with the page file %llu MB, %llu left\n", m.all, m.free, m.limit, m.left); fflush(stderr);
+    // The player is told too, by a K3XPC of its own (main.cpp, --no-memory): this one is about to end, and only then is there memory again. KZ_MEMORY_BOX=0: not
+    if (!playing || !(no_memory || m.left < 300)) return; if (const char* e = getenv("KZ_MEMORY_BOX"); e && *e == '0') return;
+    wchar_t me[1024], cmd[1100]; if (!GetModuleFileNameW(nullptr, me, 1024)) return; swprintf(cmd, 1100, L"\"%ls\" --no-memory %d", me, text_lang()); STARTUPINFOW si{ sizeof si }; PROCESS_INFORMATION pi;
+    if (CreateProcessW(me, cmd, nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) AllowSetForegroundWindow(pi.dwProcessId);
+}
+
 static thread_local const CONTEXT* fault_context; // the host registers of an access violation: generated functions keep the guest's registers in them, so they say more than those of the context
 static void fatal_memory() { // tests: KZ_FATAL_MEM=FILE,FROM,TO,FROM,TO..: this guest memory as it was at the failure, one range after the other, then 16 KB of the host stack
     static const char* const e = getenv("KZ_FATAL_MEM"); if (!e) return; std::string n = e; const size_t c = n.find(','); if (c == n.npos) return; const char* p = e + c; n.resize(c); struct R { u32 a, b; std::vector<u8> d; }; std::vector<R> v;
@@ -91,7 +110,7 @@ static void fatal_memory() { // tests: KZ_FATAL_MEM=FILE,FROM,TO,FROM,TO..: this
     kz_log_flush(); fprintf(stderr, "\nFATAL on thread %u (%s): %s\n", tl_thread ? tl_thread->id : 0, tl_thread ? tl_thread->name.c_str() : "host", b);
     if (const CONTEXT* h = fault_context) fprintf(stderr, "  host rax %llX rcx %llX rdx %llX rbx %llX rsp %llX rbp %llX rsi %llX rdi %llX\n  host r8 %llX r9 %llX r10 %llX r11 %llX r12 %llX r13 %llX r14 %llX r15 %llX; guest memory at %llX\n", h->Rax, h->Rcx, h->Rdx, h->Rbx, h->Rsp, h->Rbp, h->Rsi, h->Rdi, h->R8, h->R9, h->R10, h->R11, h->R12, h->R13, h->R14, h->R15, (u64)g_mem);
     if (ctx) dump(*ctx);
-    if (gcm_flips()) gcm_report();
+    memory_told(); if (gcm_flips()) gcm_report();
     kz_end(3);
 }
 
@@ -337,17 +356,29 @@ static LONG CALLBACK on_fault(EXCEPTION_POINTERS* e) {
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
-// Whatever nobody else took: an illegal instruction (the compiler's mark for what cannot happen), a fault on a thread of our own. Without this the game was simply gone, with nothing in the log and nothing from Windows.
-// The addresses are offsets into kz2.exe and k2xpc_game.dll: llvm-symbolizer --obj=kz2.exe --relative-address ...
-static LONG WINAPI on_nobodys_fault(EXCEPTION_POINTERS* e) {
-    static std::atomic<bool> once{ false }; if (once.exchange(true)) { Sleep(3000); return EXCEPTION_EXECUTE_HANDLER; } auto& r = *e->ExceptionRecord; CONTEXT c = *e->ContextRecord; std::string o; char b[400];
-    wchar_t* name = nullptr; GetThreadDescription(GetCurrentThread(), &name); snprintf(b, sizeof b, "\nFATAL on thread %u (%ls): exception %08lX at", tl_thread ? tl_thread->id : 0, name ? name : L"", r.ExceptionCode); o = b;
-    for (int i = 0; i < 24 && c.Rip; i++) { HMODULE m = nullptr; wchar_t mn[MAX_PATH] = L"?"; GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)c.Rip, &m); if (m) GetModuleFileNameW(m, mn, MAX_PATH);
+// The calls that led to a place in the host's code: offsets into kz2.exe and k2xpc_game.dll. llvm-symbolizer --obj=kz2.exe --relative-address ...
+static void told_stack(std::string& o, CONTEXT c) {
+    char b[400]; for (int i = 0; i < 24 && c.Rip; i++) { HMODULE m = nullptr; wchar_t mn[MAX_PATH] = L"?"; GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)c.Rip, &m); if (m) GetModuleFileNameW(m, mn, MAX_PATH);
         const wchar_t* n = wcsrchr(mn, L'\\'); snprintf(b, sizeof b, "%s%ls+%llX", i ? " < " : " ", n ? n + 1 : mn, (u64)c.Rip - (u64)m); o += b; DWORD64 at = 0; PRUNTIME_FUNCTION f = RtlLookupFunctionEntry(c.Rip, &at, nullptr);
         if (f) { void* h = nullptr; DWORD64 fr = 0; RtlVirtualUnwind(UNW_FLAG_NHANDLER, at, c.Rip, f, &c, &h, &fr, nullptr); } else { if (IsBadReadPtr((void*)c.Rsp, 8)) break; c.Rip = *(DWORD64*)c.Rsp; c.Rsp += 8; } }
-    if (r.ExceptionCode == EXCEPTION_ACCESS_VIOLATION) { snprintf(b, sizeof b, " (address %llX)", (u64)r.ExceptionInformation[1]); o += b; } o += "\n"; kz_log_flush(); fputs(o.c_str(), stderr); fflush(stderr); TerminateProcess(GetCurrentProcess(), 3); return EXCEPTION_EXECUTE_HANDLER;
 }
-static const bool faults_told = [] { SetUnhandledExceptionFilter(on_nobodys_fault); if (const char* e = getenv("KZ_TRAP_TEST")) std::thread([e] { Sleep(atoi(e)); __builtin_trap(); }).detach(); return true; }(); // KZ_TRAP_TEST=MS: tests it
+// Whatever nobody else took: an illegal instruction (the compiler's mark for what cannot happen), a fault on a thread of our own. Without this the game was simply gone, with nothing in the log and nothing from Windows.
+static std::atomic<bool> told_end{ false };
+static LONG WINAPI on_nobodys_fault(EXCEPTION_POINTERS* e) {
+    if (told_end.exchange(true)) { Sleep(INFINITE); } auto& r = *e->ExceptionRecord; std::string o; char b[400];
+    wchar_t* name = nullptr; GetThreadDescription(GetCurrentThread(), &name); snprintf(b, sizeof b, "\nFATAL on thread %u (%ls): exception %08lX at", tl_thread ? tl_thread->id : 0, name ? name : L"", r.ExceptionCode); o = b; told_stack(o, *e->ContextRecord);
+    if (r.ExceptionCode == EXCEPTION_ACCESS_VIOLATION) { snprintf(b, sizeof b, " (address %llX)", (u64)r.ExceptionInformation[1]); o += b; } o += "\n"; kz_log_flush(); fputs(o.c_str(), stderr); fflush(stderr); memory_told(); TerminateProcess(GetCurrentProcess(), 3); return EXCEPTION_EXECUTE_HANDLER;
+}
+// The C++ library ends the program by itself (abort) when memory runs out or an exception has no taker, and Windows then never asks the filter above: the game was gone within seconds of its window, without a line in the
+// log (issue 30). Now memory that cannot be had is told with its size, and so is every other abort.
+static int on_no_memory(size_t n) { if (told_end.exchange(true)) Sleep(INFINITE); spare_give(); CONTEXT c; RtlCaptureContext(&c); std::string o; char b[200]; wchar_t* name = nullptr; GetThreadDescription(GetCurrentThread(), &name);
+    snprintf(b, sizeof b, "\nFATAL on thread %u (%ls): out of memory, %.1f MB more were asked for, at", tl_thread ? tl_thread->id : 0, name ? name : L"", n / 1048576.0); o = b; told_stack(o, c); o += "\n"; no_memory = true; kz_log_flush(); fputs(o.c_str(), stderr); fflush(stderr); memory_told(); TerminateProcess(GetCurrentProcess(), 3); return 0; }
+static void on_abort(int) { if (told_end.exchange(true)) Sleep(INFINITE); spare_give(); CONTEXT c; RtlCaptureContext(&c); std::string o; char b[400]; wchar_t* name = nullptr; GetThreadDescription(GetCurrentThread(), &name);
+    snprintf(b, sizeof b, "\nFATAL on thread %u (%ls): the program ended itself (abort)", tl_thread ? tl_thread->id : 0, name ? name : L""); o = b;
+    if (auto x = std::current_exception()) try { std::rethrow_exception(x); } catch (const std::exception& e) { snprintf(b, sizeof b, ", %s", e.what()); o += b; } catch (...) { o += ", an exception"; }
+    o += ", at"; told_stack(o, c); o += "\n"; kz_log_flush(); fputs(o.c_str(), stderr); fflush(stderr); memory_told(); TerminateProcess(GetCurrentProcess(), 3); }
+static const bool faults_told = [] { SetUnhandledExceptionFilter(on_nobodys_fault); _set_new_handler(on_no_memory); signal(SIGABRT, on_abort);
+    if (const char* e = getenv("KZ_TRAP_TEST")) std::thread([e] { char* k; Sleep(strtoul(e, &k, 10)); if (*k == 'a') abort(); if (*k == 't') throw std::runtime_error("a test"); if (*k == 'm') { static volatile size_t much = (size_t)1 << 46; static char* volatile p; p = new char[much]; } __builtin_trap(); }).detach(); return true; }(); // KZ_TRAP_TEST=MS: tests it; MSa an abort, MSt an exception, MSm more memory than there is
 
 // KZ_STACKS=20 writes the guest call stack of every thread 20 s after start, to find out what a hang is waiting for.
 void stacks_now() {

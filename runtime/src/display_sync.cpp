@@ -14,6 +14,11 @@
 #include <thread>
 #include <vector>
 
+// Tests: KZ_DISPLAY_DEAD=FLIP,SECONDS,WHAT: from that flip on, for so long, WHAT (a sum) is dead: 1 the monitor's refresh does not come, 2 the display gives no image back, 4 the driver does not come back from making the second swapchain until the window went away, 8 it never does, 16 as 4 but from showing a picture
+u64 gcm_flips(); bool display_dead(int what) {
+    static const char* const e = getenv("KZ_DISPLAY_DEAD"); if (!e) return false; static std::atomic<ULONGLONG> from{ 0 }; static const u32 flip = (u32)atoi(e); static const int parts = [] { const char* c = strchr(e, ','); c = c ? strchr(c + 1, ',') : nullptr; return c ? atoi(c + 1) : 3; }(); if (!(parts & what)) return false; static const double secs = strchr(e, ',') ? atof(strchr(e, ',') + 1) : 1e9;
+    if (!from) { if (gcm_flips() < flip) return false; ULONGLONG none = 0; if (from.compare_exchange_strong(none, GetTickCount64())) kz_log("test: the display is dead for %.0f s", secs); } return (GetTickCount64() - from) / 1000. < secs;
+}
 namespace {
 struct OpenFromHdc { HDC hdc; UINT adapter; LUID luid; UINT source; };
 struct CloseAdapter { UINT adapter; };
@@ -24,7 +29,7 @@ HMONITOR monitor; UINT adapter, source; bool open, variable, broken; u32 calls, 
 
 double now_s() { static const double f = [] { LARGE_INTEGER q; QueryPerformanceFrequency(&q); return (double)q.QuadPart; }(); LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart / f; }
 void shut() { if (open) { CloseAdapter c{ adapter }; close_adapter(&c); open = false; } }
-bool blank() { WaitBlank w{ adapter, 0, source }; return wait_blank(&w) >= 0; }
+bool blank() { while (display_dead(1)) Sleep(1); WaitBlank w{ adapter, 0, source }; return wait_blank(&w) >= 0; }
 bool uneven(double seconds, double hz) { const double q = seconds * hz, r = std::round(q); return r < 1 || std::fabs(q - r) > 0.2; }
 // The refresh of the monitor's mode, exactly (59.94 is 60000/1001); for a variable refresh its highest
 double mode_hz(const wchar_t* device) {

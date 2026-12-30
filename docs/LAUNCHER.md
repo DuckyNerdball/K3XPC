@@ -90,3 +90,4 @@ Tests: `build/films3d_test.cpp` (24 checks on made-up folders). Test the button 
 
 - 1.0.4, 29 December 2026: the launcher of 1.0.3 updated itself from the public release.
 - 1.0.5, 29 December 2026: the launcher of 1.0.4 updated itself from the public release.
+- 1.0.6, 29 December 2026: the launcher of 1.0.5 updated itself from the public release.

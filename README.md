@@ -10,7 +10,7 @@ The whole campaign has been played through on K3XPC, from the first mission to t
 
 > The download contains nothing of the game: no code, no data, no pictures, no sound. You need your own copy of Killzone 3 and its update. K3XPC never decrypts anything.
 
-**[Download K3XPC 1.0.6](../../releases/latest)** · **[How to set it up (video)](https://youtu.be/4P264OBBNas)** · **[Showcase (video)](https://youtu.be/_-nyrqvrreQ)**
+**[Download K3XPC 1.0.7](../../releases/latest)** · **[How to set it up (video)](https://youtu.be/4P264OBBNas)** · **[Showcase (video)](https://youtu.be/_-nyrqvrreQ)**
 
 ## Screenshots
 
@@ -88,14 +88,17 @@ Graphics, display and controls are in PC SETTINGS, in the main menu and the paus
 - **HDR** for HDR screens, with its own brightness. Off at first.
 - **Stereoscopic 3D**, the game's own, for 3D TVs, projectors and headsets: side by side or top and bottom. Off at first; main menu > OPTIONS > SET UP 3D TV.
 - **FPS counter**, simple or detailed.
+- **Saturation slider**: 0 to 200 % for the whole picture. 100 % is the original.
 - Window, borderless or fullscreen.
 
 **Controls**
 - **Mouse and keyboard, built in**: every key can be changed, with separate sensitivity for looking, aiming and vehicles. Hold or toggle for aim, sprint and crouch. Aim assist is off, and can be turned on.
 - **Xbox, DualShock 4 and DualSense controllers**, with vibration. Button prompts match what you play with.
 - **Remappable controller**: put actions on the buttons you want, or several on one. With a MODERN layout, five presets of your own, sensitivity, inverted look and swapped sticks. Off at first.
+- **Stick dead zones**: one slider for each stick. Starts at the original.
 
 **And more**
+- **Cheats**: infinite ammo and grenades, god mode, a crosshair on Elite, all levels and Elite difficulty unlocked. All off at first. The two unlocks use a second campaign save, so your own is left alone.
 - **BOTZONE with the DLC maps**, if you have them, including two the original never offered there.
 - **Trophies**, with a list in the main menu and a pop-up when you earn one. They are kept on your PC.
 - **20 languages**, also for everything K3XPC adds to the game.
