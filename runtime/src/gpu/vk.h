@@ -92,7 +92,7 @@ struct Batch {
     Present present;
     std::vector<std::function<void()>> done;                           // run on the front end once the GPU has finished the batch
     std::atomic<u64> began{ 0 }, ended{ 0 };                            // the GPU times of the batch that was here before (stuck_told)
-    u64 ring_end = 0, vring_begin = 0, vring_end = 0;
+    u64 ring_end = 0, cring_end = 0, vring_begin = 0, vring_end = 0;
     std::vector<Chore> chores; std::atomic<u32> chores_taken{ 0 }, chores_done{ 0 };
 };
 constexpr u32 QUERIES_PER_BATCH = 2048;
@@ -118,6 +118,9 @@ struct RingPtr { u8* p; u32 off; };
 extern Buffer ring;
 void ring_room(u64 bytes, u64 vertex_bytes);                            // includes alignment losses
 RingPtr ring_alloc(u32 size, u32 align);
+// The programs' constants have a small ring of their own, a buffer that ends far below 128 MB. In the ring above, 192 MB, they were good for every card but Intel's (Arc 140V, driver 101.9261, issue 46): there
+// programs with much of them (from some 1.1 KB, which is water, glass and screens) found zeros whenever they lay behind the first 128 MB, so these surfaces were gone for a third of the time, once a second.
+RingPtr const_alloc(u32 size);                                         // ring_room() has made room for one draw's
 // Vertex memory: one device-local buffer that holds a mirror of RSX-local memory followed by a ring for changing vertices. The ring
 // is written through host memory and copied before the batch's own draws.
 extern Buffer vmem; extern VkDeviceSize vmem_ring_base;

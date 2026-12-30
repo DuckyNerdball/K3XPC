@@ -289,7 +289,7 @@ static bool k3_3d(std::string& s) {
 }
 // CHEATS (cheats.h). The unlocks are about what the main menu offers: while a level runs their rows are hidden
 static bool k3_cheats(std::string& s) {
-    if (!k3_settings(s, -7, { GFX_AMMO, GFX_GRENADES, GFX_GOD, GFX_CROSSHAIR, GFX_LEVELS, GFX_ELITE })) return false; std::string hide = "if ceTrace(\"PORTg\") then" + nl;
+    if (!k3_settings(s, -7, { GFX_AMMO, GFX_GRENADES, GFX_GOD, GFX_NO_REVIVE, GFX_NO_BOXES, GFX_CROSSHAIR, GFX_LEVELS, GFX_ELITE })) return false; std::string hide = "if ceTrace(\"PORTg\") then" + nl;
     for (int r : { GFX_LEVELS, GFX_ELITE }) hide += "gRoot:GetTag(\"row_" + std::to_string(r) + "\"):SetVisible(false)" + nl; return replace_once(s, "PortLang()" + nl + "gRoot", "PortLang()" + nl + hide + "end" + nl + "gRoot");
 }
 static bool k3_gfx(std::string& s) { return k3_settings(s, -1, { GFX_SHADOWS, GFX_LOD, GFX_POST_RES, GFX_MOTION, GFX_DOF, GFX_BLOOM, GFX_LENS, GFX_GRAIN, GFX_COLOR, GFX_VIGNETTE, GFX_MLAA }); }
@@ -353,7 +353,7 @@ static bool k3_keys(std::string& s) {
     std::string rows, f; const std::string last = std::to_string(ROW_RESET - 1), sliders = std::to_string(SLIDE_COUNT - 1); auto line = [&](const std::string& l) { f += l + nl; };
     for (int i = 0; i < SLIDE_COUNT; i++) { const std::string I = std::to_string(i); rows += "\t\t\t<select id=\"sens_" + I + "\" label=\"\" width=\"650\" optionwidth=\"170\" onchange=\"script(portscript, Move" + I + ")\"><selectitem id=\"sa_" + I + "\" value=\"0\">.</selectitem><selectitem id=\"sb_" + I + "\" value=\"1\" selected=\"true\">.</selectitem><selectitem id=\"sc_" + I + "\" value=\"2\">.</selectitem></select>" + nl
         + "\t\t\t<progressbar id=\"bar_" + I + "\" currentvalue=\"0\" minvalue=\"0\" maxvalue=\"100\" step=\"0\" width=\"" + std::to_string(KZ3_BAR + i) + "\" showvalue=\"false\"/>" + nl; }
-    for (int r = 0; r < ROW_ACTIONS; r++) { const std::string R = std::to_string(r); const bool on = r == ROW_INVERT || r == ROW_ASSIST || r == ROW_SCALE; rows += "\t\t\t<select id=\"row_" + R + "\" label=\"\" width=\"650\" optionwidth=\"250\" onchange=\"script(portscript, Set" + R + ")\"><selectitem value=\"0\">@key{" + (on ? "menu_value_off" : "menu_setting_controller_hold") + "}</selectitem><selectitem value=\"1\">@key{" + (on ? "menu_value_on" : "menu_setting_controller_toggle") + "}</selectitem></select>" + nl; }
+    for (int r = 0; r < ROW_ACTIONS; r++) { const std::string R = std::to_string(r); const bool on = r == ROW_INVERT || r == ROW_ASSIST; rows += "\t\t\t<select id=\"row_" + R + "\" label=\"\" width=\"650\" optionwidth=\"250\" onchange=\"script(portscript, Set" + R + ")\"><selectitem value=\"0\">@key{" + (on ? "menu_value_off" : "menu_setting_controller_hold") + "}</selectitem><selectitem value=\"1\">@key{" + (on ? "menu_value_on" : "menu_setting_controller_toggle") + "}</selectitem></select>" + nl; }
     for (int r = ROW_ACTIONS; r < ROW_RESET; r++) { const std::string R = std::to_string(r); rows += "\t\t\t<select id=\"row_" + R + "\" label=\"\" width=\"650\" optionwidth=\"250\" onaccept=\"script(portscript, Press)\"><selectitem id=\"key_" + R + "\" value=\"" + R + "\">.</selectitem></select>" + nl; }
     rows += std::string("\t\t\t<listitem id=\"row_reset\" label=\"\" width=\"650\" onaccept=\"script(portscript, Reset)\"/>") + nl;
     line("function Show()"); line("for i = 0, " + sliders + " do"); line("local v = ceTrace(\"PORTv\" .. i)"); for (const char* c : { "sa_", "sb_", "sc_" }) line(std::string("gRoot:GetTag(\"") + c + "\" .. i):SetAttribute(\"text\", v)");

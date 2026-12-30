@@ -29,11 +29,11 @@
 bool pace_on(); u64 pace_due(u64 world, u64 ready); void pace_note(u32 what, u64 value); /* pacing.cpp */ u32 cpu_count();
 namespace rsx {
 static const bool slow_on = getenv("KZ_TIMELINE_SLOW") != nullptr; Slow::Slow(const char* w, u32 k) : what(w), n(k), t0(slow_on ? gcm_time_ns() : 0) {} Slow::~Slow() { if (slow_on) if (const u64 d = gcm_time_ns() - t0; d > 1500000) { timeline(what, n, (u32)d); kz_log("slow step: %s (%u) %.1f ms", what, n, d / 1e6); } }
-Device vk; std::atomic<u32> vk_errors{ 0 }; Batch* cur; Buffer ring, vmem; VkDeviceSize vmem_ring_base;
+Device vk; std::atomic<u32> vk_errors{ 0 }; Batch* cur; Buffer ring, vmem; static Buffer cring; VkDeviceSize vmem_ring_base;
 VkDescriptorSetLayout set_state, set_tex, set_capture; VkPipelineLayout pipe_layout; VkDescriptorSet state_set; u64 stat_waits, stat_wait_us;
 static VkDebugUtilsMessengerEXT messenger;
 
-static constexpr u32 RING_SIZE = 192u << 20, VRING_SIZE = 64u << 20, MIRROR_SIZE = 256u << 20, UBO_SLACK = 65536, BATCHES = 32;
+static constexpr u32 RING_SIZE = 192u << 20, CRING_SIZE = 32u << 20, CONSTS_OF_DRAW = 40960, VRING_SIZE = 64u << 20, MIRROR_SIZE = 256u << 20, UBO_SLACK = 65536, BATCHES = 32;
 
 // ---- memory: blocks per memory type, first fit. Images and buffers never share a block (bufferImageGranularity).
 struct MemBlock { VkDeviceMemory m; u32 type; bool image; u8* map; VkDeviceSize size; std::map<VkDeviceSize, VkDeviceSize> free; };
@@ -110,13 +110,13 @@ VkImageView image_view(Image* i, VkImageViewType type, VkFormat fmt, VkImageAspe
 }
 
 // ---- batches
-static Batch batches[BATCHES]; static u64 next_id = 1, finished = 0; static u64 ring_head, ring_tail, vring_head, vring_tail; static Buffer vstage; static bool vring_there; // vring_there: vertices are written where the shaders read them (direct_memory)
+static Batch batches[BATCHES]; static u64 next_id = 1, finished = 0; static u64 ring_head, ring_tail, cring_head, cring_tail, vring_head, vring_tail; static Buffer vstage; static bool vring_there; // vring_there: vertices are written where the shaders read them (direct_memory)
 static std::deque<Batch*> work; static std::mutex work_mutex; static std::condition_variable work_cv, sent_cv; static std::thread recorder; static bool quit;
 u64 batch_finished() { return finished; }
 bool batch_busy() { return finished + 1 < cur->id; }
 static void batch_open() { // next_id - 1 is the newest batch
     Batch& b = batches[next_id % BATCHES]; if (next_id > BATCHES) batch_wait(next_id - BATCHES);
-    b.shown.wait(false); b.id = next_id++; b.cmds.clear(); b.draws.clear(); b.passes.clear(); b.fns.clear(); b.pre.clear(); b.uploads.clear(); b.regions.clear(); b.chores.clear(); b.chores_taken = b.chores_done = 0; b.pre_waits = false; b.query_count = 0; b.present = {}; b.submitted = false; b.ring_end = ring_head; b.vring_begin = b.vring_end = vring_head; cur = &b;
+    b.shown.wait(false); b.id = next_id++; b.cmds.clear(); b.draws.clear(); b.passes.clear(); b.fns.clear(); b.pre.clear(); b.uploads.clear(); b.regions.clear(); b.chores.clear(); b.chores_taken = b.chores_done = 0; b.pre_waits = false; b.query_count = 0; b.present = {}; b.submitted = false; b.ring_end = ring_head; b.cring_end = cring_head; b.vring_begin = b.vring_end = vring_head; cur = &b;
 }
 // ---- copies that are put off
 static u64 settled;                                                    // all chores of the batches up to this one are done
@@ -149,7 +149,7 @@ void chores_before_write(u32 ea, u32 size) { if (read_by.empty() || !size) retur
 void (*batch_closing)();
 void batch_submit() {
     if (batch_closing) batch_closing();
-    cur->ring_end = ring_head; cur->vring_end = vring_head;
+    cur->ring_end = ring_head; cur->cring_end = cring_head; cur->vring_end = vring_head;
     { std::lock_guard g(work_mutex); work.push_back(cur); } work_cv.notify_one(); batch_open();
 }
 u64 stat_gpu_ns; std::atomic<u64> stat_vring_bytes;
@@ -187,7 +187,7 @@ static void retire(Batch& b) {
         if (b.present.src && calibrate) frame_done(t[1]);
 #endif
     }
-    finished = b.id; ring_tail = b.ring_end; vring_tail = b.vring_end; auto d = std::move(b.done); b.done.clear(); for (auto& f : d) f();
+    finished = b.id; ring_tail = b.ring_end; cring_tail = b.cring_end; vring_tail = b.vring_end; auto d = std::move(b.done); b.done.clear(); for (auto& f : d) f();
 }
 void batch_wait(u64 id) {
     if (id >= cur->id) { if (id > cur->id) kz_fatal(nullptr, "waiting for a batch that does not exist"); batch_submit(); }
@@ -216,12 +216,13 @@ static RingPtr take(Buffer& b, VkDeviceSize cap, u64& head, u64& tail, u32 size,
 void ring_room(u64 bytes, u64 vertex_bytes) {
     if (bytes > RING_SIZE / 2 || vertex_bytes > VRING_SIZE / 2) kz_fatal(nullptr, "gpu: one operation needs %llu + %llu bytes of upload memory", bytes, vertex_bytes);
     auto fits = [](u64 head, u64 tail, u64 cap, u64 n) { u64 at = head % cap + n > cap ? (head / cap + 1) * cap : head; return at + n - tail <= cap; }; // counts the part lost by wrapping
-    while (!fits(ring_head, ring_tail, RING_SIZE, bytes) || !fits(vring_head, vring_tail, VRING_SIZE, vertex_bytes)) batch_wait(finished + 1);
+    while (!fits(ring_head, ring_tail, RING_SIZE, bytes) || !fits(vring_head, vring_tail, VRING_SIZE, vertex_bytes) || !fits(cring_head, cring_tail, CRING_SIZE, CONSTS_OF_DRAW)) batch_wait(finished + 1);
     // The sum fits without wrapping or after one wrap, but single pieces may still straddle the end: skip the tail now.
     if (ring_head % RING_SIZE + bytes > RING_SIZE) ring_head = (ring_head / RING_SIZE + 1) * RING_SIZE;
     if (vring_head % VRING_SIZE + vertex_bytes > VRING_SIZE) vring_head = (vring_head / VRING_SIZE + 1) * VRING_SIZE;
 }
 RingPtr ring_alloc(u32 size, u32 align) { return take(ring, RING_SIZE, ring_head, ring_tail, size, align, 0); }
+RingPtr const_alloc(u32 size) { return take(cring, CRING_SIZE, cring_head, cring_tail, size, (u32)vk.props.limits.minUniformBufferOffsetAlignment, 0); }
 RingPtr vring_alloc(u32 size, u32 phase) { RingPtr r = take(vstage, VRING_SIZE, vring_head, vring_tail, size, 4, phase); if (vring_there) r.p = vmem.mem.map + vmem_ring_base + r.off; r.off += (u32)vmem_ring_base; return r; }
 
 struct Use { VkPipelineStageFlags stage; VkAccessFlags read, write; };
@@ -764,7 +765,7 @@ void vk_init(const InitOptions& o) {
     VkSemaphoreCreateInfo si{ VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO }; for (auto& s : sem_acquire) VKC(vkCreateSemaphore(vk.dev, &si, nullptr, &s));
     { const char* e = getenv("KZ_ACQUIRE_BY"); by_semaphore = e ? *e == 's' : vk.props.vendorID == 0x8086; if (by_semaphore) kz_log("display: the GPU waits for the display's images (semaphores)"); }
     vmem_ring_base = MIRROR_SIZE; constexpr VkBufferUsageFlags RU = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VU = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-    static const char* direct = getenv("KZ_DIRECT"); if (direct_memory(5ull << 30) && !(direct && *direct == '1')) ring = buffer_direct(RING_SIZE + UBO_SLACK, RU); const bool constants_there = ring.b != VK_NULL_HANDLE; if (!ring.b) ring = buffer_create(RING_SIZE + UBO_SLACK, RU, true);
+    static const char* direct = getenv("KZ_DIRECT"); if (direct_memory(5ull << 30) && !(direct && *direct == '1')) { ring = buffer_direct(RING_SIZE, RU); cring = buffer_direct(CRING_SIZE + UBO_SLACK, RU); } const bool constants_there = ring.b != VK_NULL_HANDLE; if (!ring.b) ring = buffer_create(RING_SIZE, RU, true); if (!cring.b) cring = buffer_create(CRING_SIZE + UBO_SLACK, RU, true);
     if (direct_memory(2ull << 30)) vmem = buffer_direct(MIRROR_SIZE + VRING_SIZE, VU); vring_there = vmem.b != VK_NULL_HANDLE; if (!vring_there) { vstage = buffer_create(VRING_SIZE, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true); vmem = buffer_create(MIRROR_SIZE + VRING_SIZE, VU, false); }
     kz_log("gpu: vertices %s, constants and indices %s", vring_there ? "written into the card's memory" : "copied to the card for each batch", constants_there ? "in the card's memory" : "in the computer's");
 
@@ -775,7 +776,7 @@ void vk_init(const InitOptions& o) {
     VkDescriptorSetLayout sl[] = { set_state, set_tex, set_capture }; VkPushConstantRange pc{ VK_SHADER_STAGE_FRAGMENT_BIT, 0, 64 }; VkPipelineLayoutCreateInfo pl{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO }; pl.setLayoutCount = 3; pl.pSetLayouts = sl; pl.pushConstantRangeCount = 1; pl.pPushConstantRanges = &pc; VKC(vkCreatePipelineLayout(vk.dev, &pl, nullptr, &pipe_layout));
     VkDescriptorPoolSize ps[] = { { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1 }, { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 2 } }; VkDescriptorPoolCreateInfo dp{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO }; dp.maxSets = 1; dp.poolSizeCount = 2; dp.pPoolSizes = ps; VkDescriptorPool pool; VKC(vkCreateDescriptorPool(vk.dev, &dp, nullptr, &pool));
     VkDescriptorSetAllocateInfo da{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO }; da.descriptorPool = pool; da.descriptorSetCount = 1; da.pSetLayouts = &set_state; VKC(vkAllocateDescriptorSets(vk.dev, &da, &state_set));
-    VkDescriptorBufferInfo bi[3] = { { vmem.b, 0, MIRROR_SIZE + VRING_SIZE }, { ring.b, 0, 16384 }, { ring.b, 0, 16384 } }; VkWriteDescriptorSet w[3]; for (u32 i = 0; i < 3; i++) { w[i] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET }; w[i].dstSet = state_set; w[i].dstBinding = i; w[i].descriptorCount = 1; w[i].descriptorType = i ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; w[i].pBufferInfo = &bi[i]; } vkUpdateDescriptorSets(vk.dev, 3, w, 0, nullptr);
+    VkDescriptorBufferInfo bi[3] = { { vmem.b, 0, MIRROR_SIZE + VRING_SIZE }, { cring.b, 0, 16384 }, { cring.b, 0, 16384 } }; VkWriteDescriptorSet w[3]; for (u32 i = 0; i < 3; i++) { w[i] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET }; w[i].dstSet = state_set; w[i].dstBinding = i; w[i].descriptorCount = 1; w[i].descriptorType = i ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; w[i].pBufferInfo = &bi[i]; } vkUpdateDescriptorSets(vk.dev, 3, w, 0, nullptr);
     quit = false; recorder = std::thread(recorder_main); batch_open();
 }
 void vk_shutdown() {

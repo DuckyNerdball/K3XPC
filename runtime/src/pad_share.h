@@ -27,6 +27,7 @@ struct PadShare {
     bool own[FNS]{}; uint32_t val[FNS]{};                                                         // what to answer in place of the button
     bool ride = false;                                                                            // at a gun, a valve or in a vehicle
     signed char claim[BUTTONS]{}; bool took[BUTTONS]{}; uint64_t since[BUTTONS]{}; Set after;     // took: held long enough to pick a weapon up, letting go does nothing more
+    Set given[BUTTONS]{};                                                                         // the actions a press on something to use was for: they keep it until it is let go, although the player is no longer on foot then (an engineer who repairs, K3XPC's issue 50)
 
     void clear() { *this = {}; }
 
@@ -46,13 +47,13 @@ struct PadShare {
         const Set others = rides && out >= 0 ? on(out) & in.asked & THERE & ~along(way) : Set{};
         int alt = -1; if (others & HELD) for (int b : { 1, 2, 0, 3, 12, 14, 15, 13, 10, 11 }) if (alt < 0 && !(on(b) & in.asked & THERE)) alt = b;
         for (int b = 0; b < BUTTONS; b++) if (in.raw[b] == 3) {
-            const Set mine = on(b); claim[b] = NOBODY; since[b] = in.now; took[b] = false;
-            if (in.foot) claim[b] = in.near_weapon && mine.has(PICK) && (mine & TAPS & ~along(of({ PICK }))) ? WAIT : mine & in.near_use ? USE : NOBODY;
+            const Set mine = on(b); claim[b] = NOBODY; since[b] = in.now; took[b] = false; given[b] = {};
+            if (in.foot) claim[b] = in.near_weapon && mine.has(PICK) && (mine & TAPS & ~along(of({ PICK }))) ? WAIT : mine & in.near_use ? USE : NOBODY, given[b] = claim[b] == USE ? along(mine & USES) : Set{};
             else if (rides) claim[b] = b == alt ? GONE : b != out || alt >= 0 ? NOBODY : others ? HOLD : USE;
         }
         if (alt >= 0) say(way, in.raw[alt]);
         for (int b = 0; b < BUTTONS; b++) { const Set mine = on(b); const bool down = in.raw[b] & 1;
-            if (claim[b] == USE) say(mine & ~(LEAVES | way | GRIPS | DRIVING | along(mine & (in.foot ? USES : way))), 0);
+            if (claim[b] == USE) say(mine & ~(LEAVES | way | GRIPS | DRIVING | given[b] | along(mine & (in.foot ? USES : way))), 0);
             else if (claim[b] == GONE) say(mine & ~(b == alt ? way : Set{}), 0);
             else if (claim[b] == HOLD) { say(way, 0); if (down && in.now - since[b] >= HOLD_MS) { say(way, 3); claim[b] = GONE; } }
             else if (claim[b] == WAIT) {

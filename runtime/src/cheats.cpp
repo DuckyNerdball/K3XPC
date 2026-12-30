@@ -4,6 +4,8 @@
 //    it keeps what it had instead, so that nothing is won or lost by the cheat. With NO RELOADING the magazine is filled up every tick, and so are guns that cannot be reloaded at all.
 //  - GOD MODE: every hit on anything alive or built goes through 344EA8. With NO HIT EFFECTS one on a player, or on what they ride or steer, ends there. WITH HIT EFFECTS it takes its whole way, blood, jolt and sound
 //    included, with so much health that nothing can break, and then the health is what it was. What the engine marks as deadly in any case (falling out of the level, a story's death) passes.
+//  - NO REVIVES (campaign only): whether a soldier is left wounded on the ground, to be revived, is in his data (+3B0, CanBeMortallyWounded; 62AD2C reads it). For the player it says no, so he dies at once and goes on from the
+//    checkpoint. NO AMMO BOXES (campaign only): what is within reach is asked how it may be used (the +40 of its table, 361A54); an ammo box gives the answer of a thing that cannot be used, so there is no prompt and no ammunition.
 //  - CROSSHAIR ON ELITE: a weapon's crosshair may say that it hides on the highest difficulty; the two functions that look at it (833958, 834220) are told a lower one. The game's own DISPLAY CROSSHAIR still counts.
 //  - UNLOCK ALL LEVELS: the menus ask the profile "is everything unlocked" (+11F18, which is not part of the save). UNLOCK ELITE DIFFICULTY is the same question asked by the list of difficulties (8C9180) alone.
 //    What is played with either of them on is a campaign of its own: its saves go to <name>-CHEATS, which begins as a copy of the player's. When both are off again the player's own campaign is back exactly
@@ -13,6 +15,7 @@
 #include "runtime.h"
 #include "save_store.h"
 #include "services.h"
+#include <algorithm>
 #include <atomic>
 #include <bit>
 #include <cstring>
@@ -67,6 +70,7 @@ HOOK(00344EA8) {
     if (ours && logs()) { const u32 b = ld32(P(who + 0x104)); kz_log("cheats: %08X (table %08X) is hit, flags %X, %.1f, by %08X, health %.1f", who, ld32(P(who)), flags, ldf(hit + 0xC), ld32(P(hit + 0x28)), ok(b) ? ldf(b + 0x24) : -1.f); }
     if (!ours && logs()) { static u32 said[16]; static int k; bool old = false; for (u32 w : said) old |= w == who; if (!old) { said[k++ & 15] = who; std::string on; char w[24]; each_player([&](u32 p) { on += ":"; for (u32 v = ld32(P(p + 0x6C)), i = 0; ok(v) && i < 5; i++, v = ld32(P(v + 0xF0))) { snprintf(w, 24, " %08X(%X)", v, ld32(P(v))); on += w; } });
         kz_log("cheats: somebody else, %08X (table %08X), is hit, flags %X, %.1f; the player%s", who, ld32(P(who)), flags, ldf(hit + 0xC), on.c_str()); } }
+    if (static const char* frail = getenv("KZ_TEST_FRAIL"); frail) if (mine(ctx, base, who)) st32(P(hit + 0xC), std::bit_cast<u32>(ldf(hit + 0xC) * (float)atof(frail))); // tests only: every hit on the player counts this many times
     if (!ours || !god || lost || flags & 6) { orig_00344EA8(ctx, base); return; }
     if (god == 2) return;
     const u32 b = ld32(P(who + 0x104)), n = ok(b) ? ld32(P(b + 0x44)) : 0, parts = ok(b) ? ld32(P(b + 0x48)) : 0; constexpr u32 MOST = 64; if (!n || n > MOST || !ok(parts)) return;
@@ -77,17 +81,34 @@ HOOK(00344EA8) {
 // NO HIT EFFECTS: an explosion close by does not shake the picture either. The engine keeps a list of shakes, each with a bit for every player it is for: (list, players, place, what). Those of effects (6B0EE4) are for nobody then;
 // the player's own weapon and the story's scenes put theirs in elsewhere, and they stay
 HOOK(000E298C) { const u32 from = (u32)ctx.lr; if ((from == 0x6B12F8 || from == 0x6B1310) && gfx_get(GFX_GOD) == 2) ctx.r[4] = 0; orig_000E298C(ctx, base); }
+static void no_revive(u32 who);
 void cheats_soldier(PPUContext& ctx, u8* base, u32 who) {
     const u32 p = player_of(ctx, base, who); if (!p) return;
     static u32 whose; static float z0, z; static u64 since; if (const int god = gfx_get(GFX_GOD); god) { const u64 t = GetTickCount64(); const float h = ldf(who + 0xD8); // the height, metres
         if (who != whose || !(h < z)) { whose = who; z0 = h; since = t; if (lost) kz_log("cheats: no longer falling"); lost = false; } else if (!lost && t - since > 3000 && z0 - h > 40) { lost = true; kz_log("cheats: %.0f m down, god mode is off until the next life", z0 - h); } z = h; } else lost = false;
-    if (!gfx_get(GFX_AMMO) && !logs()) return; PPUContext c = ctx; c.r[1] -= 0x200; c.r[3] = who; kz_func_table[(0x61F8F8 - kz_text_begin) / 4](c, base); const u32 item = (u32)c.r[3]; if (!ok(item)) return; // what is in the hands
+    no_revive(who); if (!gfx_get(GFX_AMMO) && !logs()) return; PPUContext c = ctx; c.r[1] -= 0x200; c.r[3] = who; kz_func_table[(0x61F8F8 - kz_text_begin) / 4](c, base); const u32 item = (u32)c.r[3]; if (!ok(item)) return; // what is in the hands
     const u32 table = ld32(P(item)); const bool gun = table == 0xF5B198 || table == 0xF5D5B0 || table == 0xF5E2D0 || table == 0xF5DB68; // InventoryWeapon, AmmoEjector, RocketLauncher, Jetpack
     if (const int how = gfx_get(GFX_AMMO); gun && how) { fill(ld32(P(item + 0x23C)), how == 2); fill(ld32(P(item + 0x248)), how == 2); }
     if (logs()) { static u64 at_; if (const u64 t = GetTickCount64(); t - at_ > 500) { at_ = t; std::string s; char w[96]; const u32 b = ld32(P(who + 0x104)); snprintf(w, 96, "health %.1f, item %08X table %08X:", ok(b) ? ldf(b + 0x24) : -1.f, item, table); s = w;
         if (gun) for (u32 o : { 0x23Cu, 0x248u }) if (const u32 m = ld32(P(item + o)); ok(m)) if (const u32 k = ld32(P(m - 8 + 0x24)); ok(k)) { snprintf(w, 96, " %d/%d", (int)ld32(P(k + 0x10)), (int)ld32(P(k + 0xC))); s += w; }
         if (is_thrown(item)) { snprintf(w, 96, " %d", (int)ld32(P(item + 0x1C0))); s += w; } kz_log("cheats: %s", s.c_str()); } }
 }
+
+// ---- the campaign without help
+static bool in_campaign() { const u32 a = ld32(P(G + 0x778)); return ok(a) && !ld32(P(a + 0x104)); } // the kind of game, 0 the campaign, alone or with two
+static void no_revive(u32 who) { // once per tick for each player on foot. The data is the level's: what was changed is remembered, and put back when the switch goes off or the level is another kind of game
+    static std::vector<u32> changed; const u32 data = ld32(P(who + 0xE4)); if (!ok(data)) return; u8& may = P(data + 0x3B0)[0]; const auto i = std::find(changed.begin(), changed.end(), data);
+    if (gfx_get(GFX_NO_REVIVE) && in_campaign()) { if (may == 1 && !ld32(P(who + 0x574))) { may = 0; if (i == changed.end()) changed.push_back(data); kz_log("cheats: nobody revives the player"); } } // +574: he lies wounded already
+    else if (i != changed.end()) { if (!may) may = 1; changed.erase(i); kz_log("cheats: the player can be revived again"); }
+}
+
+static PPUFunc* may_use;                                               // 361A54, the +40 of a place where something can be used: (place, who, text) -> 0 yes; otherwise the text says why not, and without one there is nothing to see
+static void use_place(PPUContext& ctx, u8* base) { // a place's data +30 names what is done there; those of an ammo box, one for each side of it, all have the same name
+    if (gfx_get(GFX_NO_BOXES) && in_campaign()) { const u32 d = ld32(P((u32)ctx.r[3] + 0x18)), name = ok(d) ? ld32(P(d + 0x30)) : 0;
+        if (ok(name) && !memcmp(P(name + 16), "Action_ReplenishAmmo", 21) && player_of(ctx, base, (u32)ctx.r[4])) { if (static bool said; !said) { said = true; kz_log("cheats: an ammo box gives nothing"); } ctx.r[3] = 1; return; } }
+    may_use(ctx, base);
+}
+void cheats_init() { PPUFunc*& f = kz_func_table[(0x361A54 - kz_text_begin) / 4]; may_use = f; f = use_place; } // only ever called through the object's table, so the game that players have built stays as it is
 
 // ---- crosshair and unlocks
 HOOK(007BDDF8) { const u32 from = (u32)ctx.lr; orig_007BDDF8(ctx, base); if ((from == 0x833A64 || from == 0x834380) && (s32)ctx.r[3] == 3 && gfx_get(GFX_CROSSHAIR)) ctx.r[3] = 2; } // the difficulty, 3 Elite

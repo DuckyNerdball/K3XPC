@@ -118,7 +118,7 @@ GRAPHICS > ASPECT RATIO: AUTO (the screen's shape, the default), 16:9, 16:10, 21
 
 ## AIM ASSIST and CUSTOM CONTROLS (Killzone 3, 26 December 2026)
 AIM ASSIST is on MOUSE AND KEYBOARD, CUSTOM CONTROLS and its rows on CONTROLLER; both are OFF on a first start. What they do and how they were tested: `docs/INPUT_KZ3.md`. The rows are `k3_pad` (port_menu.cpp, script
-SCALE AIM WITH ZOOM (30 December 2026) stands under AIM ASSIST, OFF on a first start as well: INPUT_KZ3.md.
+Aiming always goes with the zoom since 30 December 2026, the row SCALE AIM WITH ZOOM of 1.2.1 is gone: INPUT_KZ3.md.
 word `PORTw`), written in 20 languages. A bar shows its value again only when it is told to (`sliders_moved`), which every step of a row does. While a button is waited for, the pointer and the wheel rest; any key cancels.
 
 ## Trophies (Killzone 3, 27 December 2026)
@@ -139,6 +139,9 @@ Trophies count with cheats on, as in Killzone 2.
   into the sea (deadly as ever), Elite with and without crosshair, all nine chapters and Elite in the menus and gone again, a start without a save, the pause menu, all 20 languages. The player's PROFILE.DAT stayed the same to the byte.
 - **Not tried**: being grabbed or knifed, fire, C4 and other placed things, exoskeleton and ice saw, split screen, BOTZONE.
 - Tests: `KZ_CHEAT_LOG=1`; `build/cheatrun.sh`, `cheatshoot.sh`, `cheathit.sh`, `shake.py`, `pausecheat.sh`, `empties.sh`, `fall.sh`, `langcheat.sh`.
+
+NO REVIVES and NO AMMO BOXES (30 December 2026, issue 41, campaign only, `cheat_no_revive`, `cheat_no_ammo_boxes`, OFF at first): the first clears CanBeMortallyWounded (+3B0) in the player's soldier data, so a death goes to the checkpoint at once, and puts it back when switched off;
+the second answers for every place named Action_ReplenishAmmo (361A54, through the object's table) that it cannot be used, so there is no prompt either. Tried: single player on and off, split screen (one dies, both go back to the checkpoint). Tests: `build/cheatrun.sh`, `build/boxtry.sh`, `KZ_TEST_FRAIL=N`.
 
 ## LEFT and RIGHT STICK DEADZONE (Killzone 3, 29 December 2026)
 On CONTROLLER, below VIBRATION, for every controller, with CUSTOM CONTROLS or without (`left_deadzone`, `right_deadzone`, 0 = the game's own; `stick_zone.h`). **The game's own is 13 %** (.1333), not the 29 % that stand beside it: those are for a Sixaxis,

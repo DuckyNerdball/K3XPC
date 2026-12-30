@@ -8,8 +8,7 @@ inline std::atomic<bool> held[KEY_COUNT]; inline std::atomic<u32> presses[KEY_CO
 inline std::atomic<s64> shot_x, shot_y;                                // where the mouse was when the fire key went down
 inline std::atomic<s64> circled, sided;                                // for valves: thousandths of a radian the mouse went round clockwise, and counts to the right in straight strokes
 inline std::atomic<int> bound[A_COUNT];                                // action -> key
-inline std::atomic<float> mouse_speed{ 10 }, aim_speed{ 40 }, vehicle_speed{ 10 }; // VEHICLE SENSITIVITY: vehicles, exoskeletons, mounted guns. AIM SENSITIVITY: per cent of the mouse's while aiming
-inline std::atomic<bool> aim_scaled; inline std::atomic<float> aim_other{ 100 }; // SCALE AIM WITH ZOOM: the mouse slows down as much as the picture grows, off unless asked for. AIM SENSITIVITY has a number of its own for each: aim_speed the one in use, aim_other the other one
+inline std::atomic<float> mouse_speed{ 10 }, aim_speed{ 100 }, vehicle_speed{ 10 }; // VEHICLE SENSITIVITY: vehicles, exoskeletons, mounted guns. AIM SENSITIVITY: per cent of the mouse's while aiming, on top of what the sights enlarge (zoom_factor in kz3_input.cpp)
 inline std::atomic<bool> aim_assist;                                   // AIM ASSIST: with the mouse, off unless asked for (kz3_input.cpp)
 inline std::atomic<bool> invert_y, toggle_aim, toggle_sprint, toggle_crouch;
 inline std::atomic<int> waiting{ -1 };                                 // the row of the options page that waits for a key

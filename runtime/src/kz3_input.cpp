@@ -156,6 +156,7 @@ struct LookCx { int kind = 0; float vx = 0, vy = 0, dt = 0; bool mouse = false; 
 struct Within { LookCx was; Within(int kind, float vx, float vy, float dt, bool mouse) : was(cx) { cx = { kind, vx, vy, dt, mouse }; if (dt > 1e-4f) last_dt = dt; } ~Within() { cx = was; } };
 static float sens(int i, u32 user = 0) { const u32 p = profile(); const float v = p ? ldf(p + user * PLAYER + 0x25C + i * 4) : .5f; return v > .5f ? v : .25f + v * .5f; } // 4DDEE0: what the sensitivity sliders do, 0 sideways, 1 up and down
 static float aim_now = 1; static bool aiming_now = false;
+static bool stick_zooms = false; static float stick_zoom = 1; static u32 sight_curve = 0, hip_curve = 0; // CUSTOM CONTROLS: the stick that turns the soldier goes with the zoom (custom_look). What the game does instead is left out then: the sights in use {the gun's +378 object} have a number for the stick, +4C, +58 while firing, in matches +50 and +5C (790B88, 790BE0), and may have a response curve of their own, +84 (675428)
 
 // ---- CUSTOM CONTROLS (pad_map.h): a controller's buttons as the player has set them. The profile of a player {+E0 a Move is in use, +E4 the button of each action, +234 the four axes of walking and looking, +25C +260 sensitivity,
 // +268 +269 look inverted up, sideways, +26C aiming and +274 crouching by pressing once, +27C sticks and their clicks exchanged, +27D L1 with L2, +27E R1 with R2}. Every question about a button, from play or from a prompt, goes through 4D40B8,
@@ -220,20 +221,24 @@ static void share_drop(u32 at, u32 f, bool ignored) { // the engine has dealt wi
     if (f >= FN || !share_player(at)) return; Joy* const j = joy(at); const int b = custom_button((int)f); if (j && b >= 0) for (int g = 0; g < FN; g++) if (custom_button(g) == b) j->share.val[g] = ignored ? 0 : j->share.val[g] & ~2u;
 }
 static void custom_look(u32 at, u32 px, u32 py) { // what the stick turns: the player's own inversion and sensitivity instead of the profile's
-    const u32 user = pad_user(); if (!share_player(at)) return; u32 pr = profile(); if (!pr || P((pr += user * PLAYER) + 0xE0)[0]) return; float x = 1, y = 1; if (cx.kind == 1) { x = pad_look_factor(aiming_now, false) / sens(0, user); y = pad_look_factor(aiming_now, true) / sens(1, user); } else if (cx.kind == 2) x = y = pad_vehicle_factor();
+    const u32 user = pad_user(); if (!share_player(at)) return; u32 pr = profile(); if (!pr || P((pr += user * PLAYER) + 0xE0)[0]) return; float x = 1, y = 1; if (cx.kind == 1) { x = pad_look_factor(aiming_now, false) / sens(0, user); y = pad_look_factor(aiming_now, true) / sens(1, user); if (stick_zooms) x *= stick_zoom, y *= stick_zoom; } else if (cx.kind == 2) x = y = pad_vehicle_factor();
     if ((P(pr + 0x269)[0] != 0) != pad_invert_x()) x = -x; if ((P(pr + 0x268)[0] != 0) != pad_invert_y()) y = -y; if (x != 1) stf(px, ldf(px) * x); if (y != 1) stf(py, ldf(py) * y);
 }
 // The game's logic, aiming included, runs a few times a second, and frames show a blend of its last two states. For a stick that is fine; a mouse has to move the view in the very next frame. So each
 // frame gets what the blend lacks: all the mouse has turned until now, minus the part of it that is in the blend.
 static struct Late { double yaw[2]{}, pitch[2]{}; s64 mx = 0, my = 0; double kx = 0, ky = 0, at = 0, lo = 0, hi = 0; u64 time = 0, ticks = 0; bool on = false, took = false; } late; static std::mutex late_lock;
 HOOK(004DDA48) { // (joystick, float* right, float* up, curve)
-    const u32 at = (u32)ctx.r[3], px = (u32)ctx.r[4], py = (u32)ctx.r[5]; orig_004DDA48(ctx, base); custom_look(at, px, py); Joy* j = joy(at); if (!j || !has_keys(at)) return; if (cx.kind) player_at = at; if (cx.kind == 1) late.took = true;
+    const u32 at = (u32)ctx.r[3], px = (u32)ctx.r[4], py = (u32)ctx.r[5]; if (cx.kind == 1 && stick_zooms && sight_curve && (u32)ctx.r[6] == sight_curve && share_player(at)) ctx.r[6] = hip_curve; orig_004DDA48(ctx, base); custom_look(at, px, py); Joy* j = joy(at); if (!j || !has_keys(at)) return; if (cx.kind) player_at = at; if (cx.kind == 1) late.took = true;
     if (!j->dx && !j->dy) return; const float dt = cx.dt > 1e-4f ? cx.dt : last_dt.load(); const auto ok = [](float v) { return v > .1f && v < 5000; }; const float vx = ok(cx.vx) ? cx.vx : 120, vy = ok(cx.vy) ? cx.vy : 90; // where the speeds are not known: a soldier's
     const float deg = cx.kind == 1 ? .005f * mouse_speed * aim_now : .005f * vehicle_speed; stf(px, ldf(px) + j->dx * deg / (vx * dt)); stf(py, ldf(py) + (invert_y ? 1 : -1) * j->dy * deg / (vy * dt));
 }
 // A pointer to what bends the stick's turning towards targets, or smooths it, is out of the way while the mouse steers.
 struct Without { u32 at, was; bool on; Without(u32 a, bool mouse) : at(a), was(ld32(P(a))), on(mouse && was) { if (on) st32(P(at), 0); } ~Without() { if (on && !ld32(P(at))) st32(P(at), was); } };
 // Is he looking through a weapon's sights? As 69A078 itself finds out for the stick's speeds: the weapon in his hands (61F8F8), asked (+384) whether it is at the first of its sights, which is none (its +1D8).
+static void curves(PPUContext& ctx, u8* base, u32 who, u32 data) { // the sights' own response curve and the one there is without them, 0 the joystick's
+    sight_curve = 0; u32 weapon = 0, sight = 0; if (!stick_zooms || !guest_ask(ctx, base, 0x61F8F8, weapon, who) || !weapon || !guest_ask_object(ctx, base, weapon, 0x378, sight) || !mem_ok(sight)) return;
+    sight_curve = ld32(P(sight + 0x84)); hip_curve = mem_ok(data) ? ld32(P(data + 0xC8)) : 0;
+}
 static bool aims(PPUContext& ctx, u8* base, u32 who) { u32 weapon = 0, hip = 1; return guest_ask(ctx, base, 0x61F8F8, weapon, who) && weapon && guest_ask_object(ctx, base, weapon, 0x384, hip) && !hip; }
 // The angles of view the player chose (PC SETTINGS, GRAPHICS), as K2XPC has them. They are part of the game's data: a camera of the first person (table F46B98) has {+68 zoom, +70 the horizontal angle of the
 // world, +74 the one of weapon and arms}. The soldier has one (his data +AC: 80 and 60 degrees) and so has each of a weapon's sights (table F76AD0, +C), with a zoom of its own; the first of a weapon's
@@ -264,13 +269,13 @@ HOOK(0035FE98) {
     orig_0035FE98(ctx, base); if (!camera_is(cam)) { if (logs()) kz_log("camera at %08X began, another kind", cam); return; }
     std::lock_guard g(cams_m); if (at_work.insert(cam).second && logs()) kz_log("camera at %08X began: record %08X, world %.2f", cam, ld32(P(cam + 0xE4)), ldf(cam + 0x164)); camera_follow(cam);
 }
-// SCALE AIM WITH ZOOM: how much less than from the hip the picture shows now, as a factor for the mouse, so that what it points at moves across the screen as far as it does from the hip, whatever the sights enlarge.
+// Aiming goes with the zoom, always (the user, 30 December 2026; K2XPC the same): how much less than from the hip the picture shows now, as a factor for the mouse and for a controller with CUSTOM CONTROLS, so that what it points at moves across the screen as far as it does from the hip, whatever the sights enlarge.
 // The angle is the one the picture is drawn with at this moment, on the way to the sights too: the player (table F397C0) +80, there +10 the camera's view (table F34000) {+64 the angle from top to bottom, degrees, +68 the shape}, which 397C38 fills.
-static float zoom_factor(PPUContext& ctx, u8* base, u32 who, u32 own) {
+static float zoom_factor(PPUContext& ctx, u8* base, u32 who, u32 own, u32 user = 0) {
     const u32 player = guest_virtual(ctx, base, who, 0x130), eyes = mem_ok(player) ? ld32(P(player + 0x80)) : 0, view = mapped(eyes) && mapped(eyes + 0x10) ? ld32(P(eyes + 0x10)) : 0; if (!mapped(view) || !mapped(view + 0x68) || ld32(P(view)) != 0xF34000 || !cam_ok(own)) return 1; // not there yet when a level begins
     constexpr float normal = 16 / 9.f; const float shape = picture_shape(), by = ldf(view + 0x68) * (shape > normal ? normal / shape : 1) /* the shape the angle from side to side was divided by: kz3_aspect.cpp */, now = tanf(ldf(view + 0x64) * HALF_DEGREE) * by, full = tanf(ldf(own + 0x70) * HALF_DEGREE); float hip = full;
     if (kz3_split()) { // half a screen has an angle of its own, which the engine makes of the camera's: from the hip is what was seen last while he did not aim and the view stood still
-        static float seen, before, of; if (of != full) { of = full; seen = 0; } if (!aiming_now && std::fabs(now - before) < 1e-4f) seen = now; before = now; if (seen > 0) hip = seen; }
+        static struct { float seen, before, of; } s[2]; auto& [seen, before, of] = s[user & 1]; if (of != full) { of = full; seen = 0; } if (!aiming_now && std::fabs(now - before) < 1e-4f) seen = now; before = now; if (seen > 0) hip = seen; }
     if (static const bool l = getenv("KZ_ZOOM_LOG") != nullptr; l) if (static float was[2]; was[0] != ldf(view + 0x64) || was[1] != ldf(view + 0x68)) { was[0] = ldf(view + 0x64); was[1] = ldf(view + 0x68); kz_log("zoom: view %08X %.3f degrees from top to bottom, shape %.4f, picture %.4f, from the hip %.2f from side to side: %.4f", view, was[0], was[1], shape, ldf(own + 0x70), now / hip); }
     return now > 0 && hip > 0 ? std::min(std::max(now / hip, .01f), 1.f) : 1; // at most 1: a view wider than from the hip belongs to something else
 }
@@ -296,10 +301,11 @@ HOOK(0069A078) { // the soldier's turning: (controller, seconds). +20 the soldie
     const u32 self = (u32)ctx.r[3], who = ld32(P(self + 0x20)); const float dt = (float)ctx.f[1].d; if (!mem_ok(who)) { orig_0069A078(ctx, base); return; } const u32 data = ld32(P(who + 0xE4)); const u32 at = kz3_split() ? joystick_of(ctx, base, who) : 0, user = user_of(at); const bool mouse = at ? keys_play(at) : kbm_active();
     if (static const bool log = getenv("KZ_COOP_LOG") != nullptr; log) if (static u64 next[2]; now_ms() > next[user]) { next[user] = now_ms() + 100; const Joy* j = joy(at ? at : player_at); // tests: where each player is, and what his joystick says
         kz_log("player %u: joystick %08X mouse %d at %.2f %.2f %.2f looks %.1f up %.1f keys %d %d", user + 1, at, mouse, ldf(who + 0xD0), ldf(who + 0xD4), ldf(who + 0xD8), atan2f(ldf(who + 0xB0), ldf(who + 0xB4)) * 57.29578f, ldf(self + 0xA0) * 57.29578f, j ? (int)(j->st[A_FORWARD] & 1) : -1, j ? (int)(j->fn[F_FIRE] & 1) : -1); }
-    if (user) { camera_angles(ctx, base, who); aiming_now = aims(ctx, base, who); Within w(1, 0, 0, dt, false); orig_0069A078(ctx, base); return; } // the second player of a split screen game
+    const u32 own = mem_ok(data) ? ld32(P(data + 0xAC)) : 0;
+    if (user) { camera_angles(ctx, base, who); aiming_now = aims(ctx, base, who); stick_zooms = pad_custom() && user == pad_user(); stick_zoom = stick_zooms ? zoom_factor(ctx, base, who, own, user) : 1; curves(ctx, base, who, data); { Within w(1, 0, 0, dt, false); orig_0069A078(ctx, base); } stick_zooms = false; return; } // the second player of a split screen game
     player_body = who; soldier_self = self; me_x = ldf(who + 0xD0); me_y = ldf(who + 0xD4); me_z = ldf(who + 0xD8); me_dir = atan2f(ldf(who + 0xB0), ldf(who + 0xB4)) * 57.29578f;
-    camera_angles(ctx, base, who); const bool aiming = aiming_now = aims(ctx, base, who); aim_now = aiming ? aim_speed / 100 : 1.f; if (aim_scaled) aim_now *= zoom_factor(ctx, base, who, mem_ok(data) ? ld32(P(data + 0xAC)) : 0);
-    late.took = false; { Within w(1, mem_ok(data) ? ldf(data + 0x2C0) * sens(0) : 0, mem_ok(data) ? ldf(data + 0x9C) * sens(1) : 0, dt, mouse); Without help(self + 0x34C, mouse); orig_0069A078(ctx, base); }
+    camera_angles(ctx, base, who); const bool aiming = aiming_now = aims(ctx, base, who); stick_zoom = zoom_factor(ctx, base, who, own); stick_zooms = !mouse && pad_custom() && user == pad_user(); curves(ctx, base, who, data); aim_now = (aiming ? aim_speed / 100 : 1.f) * stick_zoom;
+    late.took = false; { Within w(1, mem_ok(data) ? ldf(data + 0x2C0) * sens(0) : 0, mem_ok(data) ? ldf(data + 0x9C) * sens(1) : 0, dt, mouse); Without help(self + 0x34C, mouse); orig_0069A078(ctx, base); stick_zooms = false; }
     if (Joy* j = player_joy()) {
         const double deg = .005 * mouse_speed * aim_now, lo = ldf(who + 0x1C4) * 57.29578, hi = ldf(who + 0x1C8) * 57.29578; std::lock_guard g(late_lock); auto& l = late; l.on = l.took && mouse; l.time = now_ms(); l.ticks++; l.kx = deg; l.ky = invert_y ? deg : -deg; l.lo = lo; l.hi = hi;
         const double up = j->dy * l.ky; l.at = ldf(self + 0xA0) * 57.29578; l.mx = j->mx; l.my = j->my; l.yaw[0] = l.yaw[1]; l.pitch[0] = l.pitch[1];
@@ -308,7 +314,12 @@ HOOK(0069A078) { // the soldier's turning: (controller, seconds). +20 the soldie
     if (cam_logs()) kz_log("%llu tick dt %.4f mouse %lld %lld pitch %.4f yaw %.4f on %d aim %d limits %.1f %.1f sprint %d eye %.2f times %.4f", now_ms(), dt, late.mx, late.my, late.at, me_dir.load(), late.on, aiming, late.lo, late.hi, P(self + 0x40A)[0], ldf(who + 0xD8), aim_now);
 }
 // Mounted guns and the exoskeleton multiply all that by a factor of the weapon in use (its own turning speed, or that while it is aimed). While the mouse turns them it is 1.
-static void weapon_factor(PPUContext& ctx) { if (cx.kind != 2 || !cx.mouse) return; if (const Joy* j = player_joy(); j && (j->dx || j->dy)) ctx.f[1].d = 1; }
+static void weapon_factor(PPUContext& ctx) {
+    if (cx.kind == 1 && !cx.mouse && stick_zooms) { // on foot, CUSTOM CONTROLS: the picture's zoom stands for the sights' number (custom_look), so what holds is the number from the hip, 1 but for heavy guns
+        static float hip = 1; const float now = (float)ctx.f[1].d; if (!aiming_now) { hip = now; return; } ctx.f[1].d = hip;
+        if (static const bool l = getenv("KZ_ZOOM_LOG") != nullptr; l) if (static float said; said != now) { said = now; kz_log("zoom: the sights' own factor for a stick %.4f, from the hip %.4f, the picture's %.4f", now, hip, stick_zoom); } return; }
+    if (cx.kind != 2 || !cx.mouse) return; if (const Joy* j = player_joy(); j && (j->dx || j->dy)) ctx.f[1].d = 1;
+}
 HOOK(00790B88) { orig_00790B88(ctx, base); weapon_factor(ctx); }
 HOOK(00790BE0) { orig_00790BE0(ctx, base); weapon_factor(ctx); }
 static void seen_thing(const char* what, u32 self) { if (!logs()) return; static std::map<u32, u64> said; u64& t = said[self]; if (now_ms() - t < 1000) return; t = now_ms(); const Joy* j = player_joy(); kz_log("looks: %s %08X (table %08X), mouse %d %d", what, self, ld32(P(self)), j ? j->dx : 0, j ? j->dy : 0); }

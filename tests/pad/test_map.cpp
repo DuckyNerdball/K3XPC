@@ -12,7 +12,7 @@
 #define NOMINMAX
 #include <windows.h>
 static PadLayout game; static bool loaded = true; static int kind = 0; static int bad = 0, all = 0; static bool loud = false;
-bool pad_game_layout(PadLayout& l) { if (loaded) l = game; return loaded; } bool pad_xbox_prompts() { return kind == 2; } const char* tr(const char* e) { return e; } const char* tr(const char* e, int) { return e; }
+bool pad_game_layout(PadLayout& l) { if (loaded) l = game; return loaded; } bool pad_xbox_prompts() { return kind == 2; } bool pad_deck_prompts() { return false; } const char* tr(const char* e) { return e; } const char* tr(const char* e, int) { return e; }
 std::filesystem::path fs_user_root() { return "build/tests/pad/user"; } void kz_log(const char* f, ...) { if (!loud) return; va_list a; va_start(a, f); vprintf(f, a); va_end(a); puts(""); }
 #define CHECK(x) do { all++; if (!(x)) { bad++; printf("line %d: %s\n", __LINE__, #x); } } while (0)
 static int row(const char* label) { for (int i = 0; i < pad_rows(); i++) if (!strcmp(pad_row_label(i), label)) return i; printf("no row %s\n", label); bad++; return 0; }
