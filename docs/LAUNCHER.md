@@ -72,6 +72,9 @@ A second gap: some programs are in the archive more than once with the same code
 
 ## Package
 `bash tools/package/make_package.sh` (toolchain from `get_toolchain.sh`) lays out `build/package/K3XPC` from `build/pkg`. Never in it: `pipelines_known.bin`, `pipelines.bin`, `programs_ahead.bin`, `generated/`.
+**When an update builds the game again** (issue 36): when one byte in `sdk/` or `tools/`, or the compiler, is another one (`stamp_of`, game_build.cpp). That is right for hooks, headers and exports, but the version number in `ppurecomp.exe` alone did it too, up to 1.0.9. So the shipped file is kept in `build/package/recompiler/HASH.exe`,
+HASH being that of its code and options; `make_package.sh` puts it into every version until those change ("recompiler: NEW"), also when only a comment did. **Do not delete that folder**; if it is lost, take `tools/ppurecomp.exe` out of the last public zip. `make_zip.py` says for each zip whether and why the game is built again.
+
 **False virus alarms** (K2XPC 1.1.2 had one, `Wacatac.B!ml`, a guess of a learning model): what honest means can do is done. Every program of ours has version details and a manifest (never administrator rights), nothing is packed or hidden,
 and since 1.0.9 there is no script and no Python in it (`make_zip.py` refuses scripts): 1.0.7 was `Script/Sabsik.EN.A!ml` and `Script/Wacatac.H!ml` to a player's Defender (issue 2), and nine scripts beside an interpreter were the only thing of that kind there. **That they were the cause is not proven.**
 An update leaves old files where they are, so the launcher takes the nine scripts and the files of Python's package away by name (`old_scripts`, updater.cpp), before it looks whether the game has to be built. Defender finds nothing in the folder or the zip. Without a paid signature nobody can promise that a model never guesses wrong; such an alarm is reported at microsoft.com/wdsi/filesubmission.

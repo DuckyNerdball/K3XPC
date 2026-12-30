@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """make_zip.py [FOLDER] [ZIP]: the package as one zip with everything under K3XPC/, and a check that nothing of a game is in it. The updater expects this layout (runtime/src/updater.cpp)."""
-import hashlib, os, re, sys, time, zipfile
-src, out = (sys.argv[1:] + ['build/package/K3XPC', 'build/package/K3XPC-1.0.9.zip'][len(sys.argv) - 1:])[:2]
+import glob, hashlib, os, re, sys, time, zipfile
+src, out = (sys.argv[1:] + ['build/package/K3XPC', 'build/package/K3XPC-1.1.0.zip'][len(sys.argv) - 1:])[:2]
 files = sorted(os.path.relpath(os.path.join(d, f), src).replace(os.sep, '/') for d, _, fs in os.walk(src) for f in fs)
 bad = [f for f in files if re.search(r'pipelines_known|pipelines\.bin|programs_ahead|driver_cache|\.psarc|\.elf$|EBOOT|\.edat|\.sprx|PIC1|ICON0|\.kzc|\.foz|\.spv|userdata|^game/|\.log$|k2x', f, re.I) and not f.startswith('toolchain/')]
 assert not bad, bad
@@ -14,3 +14,9 @@ with zipfile.ZipFile(out + '.tmp', 'w', zipfile.ZIP_DEFLATED, compresslevel=9) a
     for f in files: z.write(os.path.join(src, f), 'K3XPC/' + f)
 with zipfile.ZipFile(out + '.tmp') as z: assert z.testzip() is None and len(z.namelist()) == len(files)
 os.replace(out + '.tmp', out); print(len(files), 'files,', round(os.path.getsize(out) / 1e6, 1), 'MB,', hashlib.sha256(open(out, 'rb').read()).hexdigest())
+# Does the update from the version before make every player's PC build the game again (issue 36)? It does when a file the launcher's stamp covers is another one (stamp_of, game_build.cpp)
+ver = lambda p: tuple(map(int, re.search(r'K3XPC-(\d+(?:\.\d+)*)\.zip$', p).groups()[0].split('.'))) if re.search(r'K3XPC-(\d+(?:\.\d+)*)\.zip$', p) else ()
+old = [p for p in glob.glob('build/package/K3XPC-*.zip') if ver(p) and os.path.abspath(p) != os.path.abspath(out) and (not ver(out) or ver(p) < ver(out))]
+if old:
+    old = max(old, key=ver); used = lambda p: {i.filename: (i.CRC, i.file_size) for i in zipfile.ZipFile(p).infolist() if re.match(r'K3XPC/(sdk/|tools/|toolchain/llvm/bin/(clang-cl|lld-link)\.exe$)', i.filename)}
+    a, b = used(old), used(out); new = sorted(f[6:] for f in a.keys() | b.keys() if a.get(f) != b.get(f)); print('after', os.path.basename(old), 'the game', 'is BUILT AGAIN, because of ' + ', '.join(new) if new else 'is not built again (unless kGameLinkVersion changed)')

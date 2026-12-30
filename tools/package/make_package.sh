@@ -19,7 +19,11 @@ sed 's/\r*$/\r/' tools/package/data_folder_note.txt > "$O/UPDATE AND GAME DATA H
 cp runtime/include/kz/*.h "$O/sdk/include/kz/"
 cp runtime/game/game_module.cpp runtime/game/fltused.cpp "$B/k3xpc_game.def" "$O/sdk/game/"; cp tools/pgo/game_k3.profdata "$O/sdk/"
 cp runtime/game/shaders/pipelines.k3x runtime/game/shaders/pipelines_dlc.k3x "$O/sdk/shaders/"
-cp "$B/ppurecomp.exe" tools/ppurecomp/hooks.txt "$O/tools/"
+# The launcher builds the game again when one byte in sdk/ or tools/ is another (stamp_of, game_build.cpp). Up to 1.0.9 the version number in ppurecomp.exe was, in every release (issue 36). So the file that was made
+# first from this code is kept, under the hash of the code and its options, and goes into every version until those change; its version details say since when it is the same.
+R=build/package/recompiler; H=$({ cat tools/ppurecomp/*.cpp tools/ppurecomp/*.h tools/spurecomp/spu*.cpp tools/spurecomp/spu.h tools/spurecomp/spu_ops.inc; grep '(ppurecomp ' CMakeLists.txt; } | tr -d '\r' | sha256sum | cut -c1-16); mkdir -p "$R"
+if [ -f "$R/$H.exe" ]; then echo "recompiler: as before ($H)"; else cp "$B/ppurecomp.exe" "$R/$H.exe"; echo "recompiler: NEW ($H): the game is built again on every PC after the update"; fi
+cp "$R/$H.exe" "$O/tools/ppurecomp.exe"; cp tools/ppurecomp/hooks.txt "$O/tools/"
 cp -r "$TC/llvm" "$O/toolchain/"
 for f in "$O/K3XPC.exe" "$O/K3XPC Skip Launcher.exe" "$O/tools/ppurecomp.exe"; do grep -aq 'level="asInvoker"' "$f" || die "$f has no manifest"; done
 du -sm "$O" | cut -f1
