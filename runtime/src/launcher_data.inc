@@ -132,26 +132,35 @@ Picked pick(const std::vector<fs::path>& folders, const std::string& disc_id) {
     const Update* u = best([&](const Update& u) { return !ours(u) && u.eboot != EbootState::ok ? 0 : (u.eboot == EbootState::ok ? 100 : 0) + (is114(u) ? 40 : 0) + (own(u) ? 8 : 0) + (u.data ? 4 : 0) + (u.eboot != EbootState::missing ? 2 : 0) + 1; }); if (!u) return p; p.found = true; p.update = *u;
     if (u->data) p.data = *u; else if (const Update* d = best([&](const Update& u) { return !u.data ? 0 : (own(u) ? 4 : 0) + (u.sfo.app_ver == kGameRequired.app_ver ? 2 : 0) + 1; })) p.data = *d; return p;
 }
+#ifdef _WIN32
+#define K3_PC "PC"
+#define K3_ISO "     A decrypted .iso of the disc works too. Leave it as it is, K3XPC reads the game from it.\r\n"
+#define K3_S "\\"
+#else // Linux has no way to open an .iso without the administrator's password (linux/src/launcher.cpp says the same)
+#define K3_PC "Deck"
+#define K3_ISO "     An .iso of the disc cannot be opened on Linux: copy the files out of it into a folder.\r\n"
+#define K3_S "/"
+#endif
 const char* const kDataFolderNote =
     "Put your own copy of Killzone 3 in this folder, in folders of any name:\r\n"
     "\r\n"
-    "  1. The game: the disc copied to your PC, the folder that holds PS3_GAME (USA BCUS98234, Europe BCES01007 or Asia BCAS25008).\r\n"
-    "     A decrypted .iso of the disc works too. Leave it as it is, K3XPC reads the game from it.\r\n"
-    "  2. Update 1.14, extracted (a folder with PARAM.SFO and USRDIR), with its EBOOT decrypted and saved as USRDIR\\EBOOT.elf.\r\n"
+    "  1. The game: the disc copied to your " K3_PC ", the folder that holds PS3_GAME (USA BCUS98234, Europe BCES01007 or Asia BCAS25008).\r\n"
+    K3_ISO
+    "  2. Update 1.14, extracted (a folder with PARAM.SFO and USRDIR), with its EBOOT decrypted and saved as USRDIR" K3_S "EBOOT.elf.\r\n"
     "     Its folders patch_data_ps3_sp and patch_data_ps3_mp must be in USRDIR too. K3XPC does not decrypt anything.\r\n"
-    "  3. The update's added data, decrypted. The update has it encrypted, as USRDIR\\added_data_ps3.psarc.edat: save your decrypted\r\n"
-    "     copy beside it, as USRDIR\\added_data_ps3.psarc. BOTZONE needs it for the update's versions of the multiplayer maps.\r\n"
+    "  3. The update's added data, decrypted. The update has it encrypted, as USRDIR" K3_S "added_data_ps3.psarc.edat: save your decrypted\r\n"
+    "     copy beside it, as USRDIR" K3_S "added_data_ps3.psarc. BOTZONE needs it for the update's versions of the multiplayer maps.\r\n"
     "\r\n"
     "Optional: the map packs (DLC), dlc_1_data_ps3.psarc, dlc_2_data_ps3.psarc and dlc_3_data_ps3.psarc, decrypted, in any folder in here.\r\n"
     "BOTZONE has their maps then. One or two of them are fine too, and without them nothing else changes.\r\n"
     "\r\n"
     "For example:\r\n"
-    "  UPDATE AND GAME DATA HERE\\Killzone 3\\PS3_GAME\r\n"
-    "  UPDATE AND GAME DATA HERE\\Update 1.14\\USRDIR\\EBOOT.elf\r\n"
-    "  UPDATE AND GAME DATA HERE\\Update 1.14\\USRDIR\\added_data_ps3.psarc\r\n"
-    "  UPDATE AND GAME DATA HERE\\DLC\\dlc_1_data_ps3.psarc\r\n"
+    "  UPDATE AND GAME DATA HERE" K3_S "Killzone 3" K3_S "PS3_GAME\r\n"
+    "  UPDATE AND GAME DATA HERE" K3_S "Update 1.14" K3_S "USRDIR" K3_S "EBOOT.elf\r\n"
+    "  UPDATE AND GAME DATA HERE" K3_S "Update 1.14" K3_S "USRDIR" K3_S "added_data_ps3.psarc\r\n"
+    "  UPDATE AND GAME DATA HERE" K3_S "DLC" K3_S "dlc_1_data_ps3.psarc\r\n"
     "\r\n"
-    "Other discs of Killzone 3 (Asia) have not been tested. They work if their own update 1.14 holds the same game code; K3XPC checks it.\r\n"
+    "Other discs of Killzone 3 have not been tested. They work if their own update 1.14 holds the same game code; K3XPC checks it.\r\n"
     "\r\n"
     "Then press SCAN AGAIN in K3XPC (or start it again). K3XPC only reads these files: it never changes them.\r\n";
 void make_data_folder(const fs::path& f) {

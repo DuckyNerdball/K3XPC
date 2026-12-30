@@ -5,8 +5,12 @@
 #define NOMINMAX
 #include <fstream>
 #include <windows.h>
+#ifdef _WIN32
 #include <bcrypt.h>
 #pragma comment(lib, "bcrypt.lib")
+#else
+#include "hashes.h"
+#endif
 #include "sysutil.h"
 #include "hle.h"
 #include "kbm_state.h"
@@ -182,11 +186,19 @@ static bool edit_intro(std::string& s) {
 // The page on which the game asks for the language at its first start. PC SETTINGS > LANGUAGE opens it as well: then its title says LANGUAGE (in the
 // language under the cursor) instead of the welcome, and it can be left without choosing. The European game leaves out Japanese, Chinese and
 // Korean, although their texts are on the disc: they are added in the places the Asian versions have them, and the rows move together for 16 of them.
+#ifndef _WIN32
+static int windows_lang() { // what the system speaks: LC_ALL, LC_MESSAGES or LANG, as de_DE.UTF-8. Steam in Game Mode gives the language chosen in Steam as well
+    const char* v = nullptr; for (const char* k : { "LC_ALL", "LC_MESSAGES", "LANG" }) if ((v = getenv(k)) && *v) break; const std::string id = v ? std::string(v).substr(0, 2) : "";
+    static const struct { const char* id; int lang; } all[] = { { "fr", LANG_FR }, { "it", LANG_IT }, { "de", LANG_DE }, { "es", LANG_ES }, { "nl", LANG_NL }, { "pt", LANG_PT }, { "da", LANG_DA }, { "fi", LANG_FI }, { "nb", LANG_NO }, { "nn", LANG_NO }, { "no", LANG_NO }, { "pl", LANG_PL }, { "sv", LANG_SV }, { "ru", LANG_RU }, { "ja", LANG_JA }, { "ko", LANG_KO }, { "zh", LANG_ZH } };
+    for (auto& a : all) if (id == a.id) return a.lang; return LANG_EN;
+}
+#else
 static int windows_lang() {
     const LANGID id = GetUserDefaultUILanguage();
     switch (PRIMARYLANGID(id)) { case LANG_FRENCH: return LANG_FR; case LANG_ITALIAN: return LANG_IT; case LANG_GERMAN: return LANG_DE; case LANG_SPANISH: return LANG_ES; case LANG_DUTCH: return LANG_NL; case LANG_PORTUGUESE: return LANG_PT; case LANG_DANISH: return LANG_DA; case LANG_FINNISH: return LANG_FI; case LANG_NORWEGIAN: return LANG_NO;
     case LANG_POLISH: return LANG_PL; case LANG_SWEDISH: return LANG_SV; case LANG_RUSSIAN: return LANG_RU; case LANG_JAPANESE: return LANG_JA; case LANG_KOREAN: return LANG_KO; case LANG_CHINESE: return LANG_ZH; default: return LANG_EN; }
 }
+#endif
 static bool edit_language(std::string& s) {
     for (int i = 0; i < 18; i++) { const std::string n = std::to_string(i); if (!replace_once(s, "name=\"itemLanguage" + n + "\" c=\"_Medium\" p=\"," + (i ? std::to_string(i * 29) : "") + ",,29\"", "name=\"itemLanguage" + n + "\" c=\"_Medium\" p=\"," + (i ? std::to_string(i * 23) : "") + ",,23\"")) return false; }
     const size_t other = s.find("else" + nl + "gLanguages = {"), russian = other == s.npos ? other : s.find("{ val = RUSSIAN,", other); if (russian == s.npos) { kz_log("port menu: the list of languages is not where it should be"); return false; }
@@ -454,8 +466,12 @@ static void k3_without_added_data();
 bool port_menu_hides(const std::string& file) { if (KZ_GAME == 3) { static std::once_flag once; std::call_once(once, k3_without_added_data); } std::string u = file; for (char& c : u) c = (char)toupper((unsigned char)c); std::lock_guard g(hidden_lock); return hidden.count(u) != 0; }
 static std::string patch_name(const std::string& entry) {
     std::string s = "/DATA_PS3/" + entry; for (char& c : s) c = (char)toupper((unsigned char)c);
+#ifdef _WIN32
     BCRYPT_ALG_HANDLE alg = nullptr; BCRYPT_HASH_HANDLE h = nullptr; unsigned char d[16] = {};
     if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_MD5_ALGORITHM, nullptr, 0) == 0) { if (BCryptCreateHash(alg, &h, nullptr, 0, nullptr, 0, 0) == 0) { BCryptHashData(h, (PUCHAR)s.data(), (ULONG)s.size(), 0); BCryptFinishHash(h, d, 16, 0); BCryptDestroyHash(h); } BCryptCloseAlgorithmProvider(alg, 0); }
+#else
+    unsigned char d[16] = {}; md5(s.data(), s.size(), d);
+#endif
     std::string r; char b[3]; for (unsigned char c : d) { snprintf(b, 3, "%02X", c); r += b; } return r + ".PSPATCH";
 }
 // Killzone 3, update 1.14: its patches of the multiplayer maps' descriptions add one thing, a dependency on the package

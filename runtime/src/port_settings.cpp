@@ -43,12 +43,20 @@ static size_t size_index(const std::vector<Size>& l) { // which of the shape's r
 static Size picture() { const auto l = sizes(shape_now()); return l[size_index(l)]; }
 float picture_shape() { const Size s = picture(); const float f = (float)s.w / s.h; return std::fabs(f * 9 / 16 - 1) < .001f ? 16 / 9.f : f; } // 854x480 is 16:9, as res_shape in gpu/memory.h has it
 // POST PROCESS RESOLUTION -1: not chosen yet, then it goes with RESOLUTION: the largest of its sizes that is not larger than the picture (the user, 28 December 2026: a first start matches the monitor)
-static int post_now() { const auto& s = settings[GFX_POST_RES]; int v = s.now; if (v >= 0) return v; const int top = picture().h; v = 0; for (int x : s.list) if (x <= top) v = std::max(v, x); return v; }
+// On a Steam Deck it is the console's own size until the player chooses (the user, 30 December 2026: original settings there): 2 ms of the 16.7 a frame has
+static bool original_first = false;
+static int post_now() { const auto& s = settings[GFX_POST_RES]; int v = s.now; if (v >= 0) return v; if (original_first) return 0; const int top = picture().h; v = 0; for (int x : s.list) if (x <= top) v = std::max(v, x); return v; }
 std::atomic<bool> in_match{ false };
 static std::atomic<bool> cut_warn{ false }; // CUTSCENE FRAME RATE was set to UNLOCKED: the menu shows its warning (gfx_cut_warning)
 static std::mutex file_lock; static std::filesystem::path file() { return fs_user_root() / "port_settings.txt"; }
 PortSettings port_settings() { static const bool ready = [] { for (auto& s : settings) if (!s.now) s.now = s.first; return true; }(); (void)ready; unsigned off = 0; for (int r = GFX_MOTION; r <= GFX_MLAA; r++) if (!settings[r].now) off |= 1u << (r - GFX_MOTION); const Size size = picture(); return { size.w, size.h, settings[GFX_FPS].now, settings[GFX_FOV].now, settings[GFX_WEAPON_FOV].now, settings[GFX_AIM_FOV].now, settings[GFX_INPUT].now == 0, settings[GFX_DISPLAY].now, settings[GFX_VIBRATION].now != 0, settings[GFX_COUNTER].now, settings[GFX_MSAA].now, post_now(), off, settings[GFX_CUT_FPS].now, settings[GFX_SHADOWS].now, settings[GFX_LOD].now, settings[GFX_TROPHIES].now != 0 }; }
+#ifndef _WIN32
+bool deck_clock_possible(); // linux/src/deck_clock.cpp: this is a Steam Deck
+#endif
 void port_settings_load() {
+#ifndef _WIN32
+    original_first = deck_clock_possible();
+#endif
     port_settings(); { std::ifstream f(file()); std::string k; int v; while (f >> k >> v) { bool known = false; for (auto& s : settings) if (k == s.id && s.valid(v)) { s.now = v; known = true; } if (!known) kz_log("port settings: \"%s %d\" is ignored", k.c_str(), v); } }
     if (const char* e = getenv("KZ_HEIGHT")) { int v = atoi(e); if (!v || !settings[GFX_RESOLUTION].valid(v)) kz_fatal(nullptr, "KZ_HEIGHT=%s: expected the lines of the picture, 360 to 4320", e); settings[GFX_RESOLUTION].now = v; settings[GFX_RESOLUTION].fixed = true; settings[GFX_ASPECT].now = 1; }
     // A laptop's own 2880x1800 is far too much for graphics built into the processor. Everything can be chosen in the menu as before, and what is saved stays

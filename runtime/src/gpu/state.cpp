@@ -106,9 +106,16 @@ struct Release { u32 ea, value; std::shared_ptr<Tally> t; };           // t set:
 static std::deque<Release> releases; // reports and labels in the order the engine asked for them
 static void store_word(u32 ea, u32 v) { std::atomic_ref<u32>(*(u32*)guest(ea)).store(__builtin_bswap32(v), std::memory_order_seq_cst); }
 static std::atomic<u32> report_pending[4096];                        // per address: reports whose pixel count is still to come
+#ifndef _WIN32
+} void nap(u64 us); namespace rsx {
+#endif
 void report_wait(u32 ea) { // the engine's main thread is about to read one
     auto& n = report_pending[ea >> 4 & 4095]; if (!n.load(std::memory_order_acquire)) return; const u64 t0 = gcm_time_ns(); bool told = false;
-    while (n.load(std::memory_order_acquire)) { for (int i = 0; i < 32; i++) _mm_pause(); if (!told && gcm_time_ns() - t0 > 2000000000ull) { told = true; kz_log("gpu: the engine has waited 2 s for the pixel count at %08X", ea); } }
+    for (u32 k = 0; n.load(std::memory_order_acquire); k++) {
+#ifndef _WIN32
+        if (k >= 8) nap(20); else                                // the core has better things to do
+#endif
+        for (int i = 0; i < 32; i++) _mm_pause(); if (!told && gcm_time_ns() - t0 > 2000000000ull) { told = true; kz_log("gpu: the engine has waited 2 s for the pixel count at %08X", ea); } }
     timeline("report wait", ea, (u32)(gcm_time_ns() - t0));
 }
 static bool deliver() { // in order, as far as the results exist

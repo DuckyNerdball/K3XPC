@@ -27,6 +27,7 @@ u64 gcm_time_ns(); u64 gcm_blank_ns(); /* gcm.cpp */ u64 pace_world(); // pacing
 static bool cam_logs() { static const bool on = getenv("KZ_CAM_LOG") != nullptr; return on; }
 static u32 profile() { const u32 p = ld32(P(G + 0x77C)); return mem_ok(p) ? p : 0; }
 static bool game_listens() { const u32 a = ld32(P(G + 0x774)), game = ld32(P(GAME)); const u32 top = a && !ld32(P(G + 0x850)) ? a : ld32(P(G + 0x770)); return game && top == game; } // the joystick's own test (4DC190)
+static std::atomic<bool> ticked; bool kz3_mouse_for_view() { return !ticked || game_listens(); } // for the window thread: before the first tick the game's memory may not be there yet
 static std::atomic<u64> last_tick; static u64 film_play_test() { static const u64 ms = getenv("KZ_FILM_PLAY") ? atoi(getenv("KZ_FILM_PLAY")) : 0; return ms; } // tests: play goes on for so many ms after a film has opened
 bool kz3_in_game() { if (const u64 ms = film_play_test()) if (const u64 o = film_opened; o && now_ms() - o < ms) return true; return now_ms() - last_tick < 150; } unsigned long long kz3_last_play() { return last_tick; }
 bool kz3_film_on() { return ld32(P(0x15FF7B8)) != 0; } // the MovieResource being played (docs/INPUT_KZ3.md)
@@ -105,7 +106,7 @@ static u32 skip_from = 0; static u64 skip_at = 0; PPU_FUNC(orig_004DE160);
 HOOK(004DC190) { // one update per logic tick: (joystick)
     const u32 at = (u32)ctx.r[3]; orig_004DC190(ctx, base);
     Joy* j = joy(at); if (!j) { j = &joys[0]; for (auto& k : joys) if (k.used < j->used) j = &k; *j = {}; j->at = at; for (int k = 0; k < KEY_COUNT; k++) j->seen[k] = presses[k]; j->mx = moved_x; j->my = moved_y; j->round = circled; j->side = sided; }
-    const bool hears = game_listens(), on = hears && has_keys(at); j->used = now_ms(); if (hears) last_tick = j->used; share_tick(*j, at, hears);
+    ticked = true; const bool hears = game_listens(), on = hears && has_keys(at); j->used = now_ms(); if (hears) last_tick = j->used; share_tick(*j, at, hears);
     if (static bool said; kz3_split() != said) { said = !said; kz_log("split screen: %s", said ? pad_seated() ? "keyboard and mouse, and a controller" : "two controllers" : "over"); }
     s64 x = moved_x, y = moved_y; if (int k = bound[A_FIRE]; k && on && presses[k] != j->seen[k]) { x = shot_x; y = shot_y; } // a shot goes where the player aimed when pressing; the rest of the way counts for the next tick
     j->dx = on ? (int)(x - j->mx) : 0; j->dy = on ? (int)(y - j->my) : 0; j->mx = x; j->my = y;

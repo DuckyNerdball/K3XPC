@@ -11,6 +11,10 @@
 #include <vector>
 #include <string>
 u64 gcm_time_ns(); GuestThread* thread_main(); GuestThread* thread_named(const char* name); u64 gcm_flips();
+#ifndef _WIN32 // there perf looks into threads; only the sums for the log
+void hitch_job_starts(const char*, u32, u64) {} void hitch_job(const char*, u32, u64) {} void hitch_frame(int) {} std::atomic<u64> hitch_all{ 0 }; extern u64 queue_waited[4];
+void hitch_wait(const char* what, u32, u64 since) { if (since) queue_waited[*what == 'c' ? 0 : *what == 'l' ? 1 : *what == 'j' ? 2 : 3] += gcm_time_ns() - since; }
+#else
 namespace {
 struct Look { u64 t; u64 rip[10]; u32 lr[14]; };
 struct Lane { const char* name; HANDLE h = nullptr; std::vector<Look> ring; size_t at = 0; std::atomic<u64> from{ 0 }, to{ 0 }; u64 last = 0; double usual = 0; bool guest = false; GuestThread* game = nullptr; };
@@ -73,3 +77,4 @@ void hitch_frame(int lane) { // the main thread queues a flip (0); the queue's t
     if (!on) return; Lane& l = lanes[lane]; if (lane == 1 && !l.h) DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &l.h, 0, FALSE, DUPLICATE_SAME_ACCESS);
     const u64 t = gcm_time_ns(); const double ms = (t - l.last) / 1e6; if (l.last && !l.to && ((lane == 0 && hitch_all > l.last) || (ms > least && ms > 1.5 * l.usual))) { l.from = l.last; l.to = t; } if (l.last) l.usual += (std::min(ms, 40.) - l.usual) * .1; l.last = t;
 }
+#endif

@@ -12,7 +12,12 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#ifdef _WIN32
 #include <shellapi.h>
+#else
+#include <unistd.h>
+#include "../../linux/include/deck_clock.h"
+#endif
 #include <cstdio>
 #include <cstring>
 #include <share.h>
@@ -67,13 +72,26 @@ static void keep_logs(const std::filesystem::path& dir) {
     fs::rename(aside, nth(1), ec);
 }
 #endif
+#ifndef _WIN32
+// Ends at once: ending the usual way destroys the condition variables that worker threads still wait on, and glibc then waits for those threads for ever.
+static int run(int argc, char** argv);
+int main(int argc, char** argv) { const int r = run(argc, argv); kz_log_flush(); fflush(nullptr); _exit(r); }
+static int run(int argc, char** argv) {
+#else
 int main(int argc, char** argv) {
     if (argc == 3 && !strcmp(argv[1], "--no-memory")) { // the game that ended for want of memory says so (runtime.cpp, memory_told); before anything touches the logs
         MessageBoxW(nullptr, text_wide(tr("Windows has run out of memory, so the game had to close. Close other programs and start it again.", atoi(argv[2]))).c_str(), L"K3XPC", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST); return 0; }
+#endif
 #ifdef K3XPC_GUI
     // K3XPC.exe is a windowed program: started from Explorer it has nowhere to print, so its log goes to <install>/userdata/k3xpc.log.
     // Given somewhere (a redirected file, or the pipe of the launcher's own --prepare-shaders), it keeps it; --build-game from a
     // terminal prints there.
+#ifndef _WIN32
+    if (!isatty(2) && argc < 2 + (argc == 2 && !strcmp(argv[1], "--play"))) { // started from Steam or the desktop: the log goes to ~/K3XPC/userdata/k3xpc.log
+        const auto dir = game_install_root() / "userdata"; std::error_code ec; std::filesystem::create_directories(dir, ec); keep_logs(dir);
+        if (FILE* f = fopen((dir / "k3xpc.log").c_str(), "w")) { dup2(fileno(f), 2); dup2(fileno(f), 1); fclose(f); setvbuf(stderr, nullptr, _IONBF, 0); }
+    }
+#else
     if (HANDLE e = GetStdHandle(STD_ERROR_HANDLE); !e || e == INVALID_HANDLE_VALUE) {
         if (argc >= 3 && !strcmp(argv[1], "--build-game") && AttachConsole(ATTACH_PARENT_PROCESS)) { FILE* x; freopen_s(&x, "CONOUT$", "w", stdout); freopen_s(&x, "CONOUT$", "w", stderr); }
         else {
@@ -83,22 +101,30 @@ int main(int argc, char** argv) {
         }
     }
 #endif
+#endif
     if (argc >= 3 && !strcmp(argv[1], "--build-game")) return build_game(argc, argv);
+#ifndef _WIN32
+    std::vector<std::wstring> words; std::vector<wchar_t*> wide; for (int i = 0; i < argc; i++) words.push_back(std::filesystem::path(argv[i]).wstring()); for (auto& x : words) wide.push_back(x.data()); wide.push_back(nullptr);
+    if (argc >= 7 && !strcmp(argv[1], "--prepare-shaders")) return prepare_shaders(argc, wide.data()); if (argc >= 5 && !strcmp(argv[1], "--read-shaders")) return read_shaders(argc, wide.data());
+#else
     if (argc >= 7 && !strcmp(argv[1], "--prepare-shaders")) { int n = 0; wchar_t** w = CommandLineToArgvW(GetCommandLineW(), &n); return w && n >= 7 ? prepare_shaders(n, w) : 1; } // folders of any name: not through the local code page
     if (argc >= 5 && !strcmp(argv[1], "--read-shaders")) { int n = 0; wchar_t** w = CommandLineToArgvW(GetCommandLineW(), &n); return w && n >= 5 ? read_shaders(n, w) : 1; }
+#endif
     if (argc >= 4 && !strcmp(argv[1], "--make-list")) { std::vector<std::filesystem::path> from(argv + 3, argv + argc); const int n = rsx::list_make(argv[2], from); printf("%d pipelines listed, by the hashes of their programs only\n", n); return n < 0; } // for the package
     cpu_count(); // sets the affinity asked for by tests, before there are threads
     // Without arguments: the launcher (the player's copy, the first build, Play); with them: kz2 <EBOOT.elf> [user folder]
     std::string eboot_path, user_path; const bool direct = argc == 2 && !strcmp(argv[1], "--play"); // the launcher's DESKTOP SHORTCUT
     if (argc < 2 || direct) {
+#ifdef _WIN32
         DWORD ids[2]; if (GetConsoleProcessList(ids, 2) == 1) ShowWindow(GetConsoleWindow(), SW_HIDE); // started from Explorer: nobody reads this console
+#endif
         const LaunchChoice c = launcher_run(direct); if (!c.play) return 0;
         eboot_path = c.eboot.string(); user_path = c.user.string();
         const auto root = game_install_root(); // the player's shaders (game_build.cpp), unless named otherwise
         if (!getenv("KZ_DISC") && !c.disc.empty()) _putenv_s("KZ_DISC", c.disc.string().c_str()); // the disc the update goes with (fs.cpp)
-        if (!getenv("KZ_ADDED_DATA")) _wputenv_s(L"KZ_ADDED_DATA", c.added.empty() ? L"-" : c.added.c_str()); // the update's added data (fs.cpp)
-        for (int n = 1; n <= 3; n++) if (const std::wstring v = L"KZ_DLC_" + std::to_wstring(n); !_wgetenv(v.c_str())) _wputenv_s(v.c_str(), c.dlc[n].empty() ? L"-" : c.dlc[n].c_str()); // the map packs (fs.cpp)
-        if (!getenv("KZ_KNOWN_PIPELINES")) _wputenv_s(L"KZ_KNOWN_PIPELINES", (root / "game/shaders/pipelines_known.bin").c_str());
+        if (!getenv("KZ_ADDED_DATA")) _wputenv_s(L"KZ_ADDED_DATA", c.added.empty() ? L"-" : c.added.wstring().c_str()); // the update's added data (fs.cpp)
+        for (int n = 1; n <= 3; n++) if (const std::wstring v = L"KZ_DLC_" + std::to_wstring(n); !_wgetenv(v.c_str())) _wputenv_s(v.c_str(), c.dlc[n].empty() ? L"-" : c.dlc[n].wstring().c_str()); // the map packs (fs.cpp)
+        if (!getenv("KZ_KNOWN_PIPELINES")) _wputenv_s(L"KZ_KNOWN_PIPELINES", (root / "game/shaders/pipelines_known.bin").wstring().c_str());
         if (!getenv("KZ_GPU_CACHE")) _putenv_s("KZ_GPU_CACHE", (c.user / "gpu").string().c_str());
     } else { eboot_path = argv[1]; user_path = argc > 2 ? argv[2] : "userdata"; }
     if (!getenv("KZ_BUGS")) _putenv_s("KZ_BUGS", (std::filesystem::path(user_path) / "bug_reports").string().c_str()); // F9: a picture and a recording of two frames (rsx_main.cpp), however the game was started
@@ -142,6 +168,9 @@ int main(int argc, char** argv) {
     c.r[3] = 1; c.r[4] = args; c.r[5] = args + 16; c.r[6] = 0;
     c.r[7] = t->id; c.r[8] = tls[0]; c.r[9] = tls[1]; c.r[10] = tls[2]; c.r[11] = entry; c.r[12] = malloc_page;
     profile_start(); thread_start(t);
+#ifndef _WIN32
+    deck_clock_start();
+#endif
     WaitForSingleObject(t->handle, INFINITE);
     kz_log("main thread returned");
     return 0;

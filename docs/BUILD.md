@@ -9,6 +9,10 @@ Needs Visual Studio 2022 Build Tools with the clang-cl (19.1.5), CMake and Windo
 
 No game files are needed for this. The game's code is translated and built from your own copy when K3XPC.exe is started (LAUNCHER.md).
 
+## K3XPC-x86_64.AppImage (Linux, Steam Deck)
+Built on Windows too, with the same Git Bash: `. ./env.sh; . linux/tc.sh; python linux/ninja.py; ninja -f build/linux/build.ninja build/linux/K3XPC`, then `bash linux/tree.sh` and `bash linux/pack.sh`. The parts it is made from (a Linux sysroot, clang for Linux, SDL3, FFmpeg's
+H.264 decoder, the AppImage runtime) are expected in `build/linux`, and packing runs `mksquashfs` on a Linux machine over SSH, whose address `build/linux/deck.sh` holds: neither is in this source, so it does not build out of the box. STEAMDECK.md says what each part is.
+
 # Development builds, as in Killzone 2's port
 What follows is from K2XPC and describes its build step by step; the folders and EBOOT are Killzone 2's.
 

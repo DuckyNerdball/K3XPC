@@ -340,6 +340,7 @@ G-buffer's programs discard pixels (alpha test, KIL) and so lose the early depth
 ## RX 580: the copy of the depth read with its channels mixed up (from K2XPC, 23 December 2026)
 - K2XPC's GitHub issue 30 (fixed there in 1.0.7): an RX 580 reads the colour copy of the depth wrongly through a view that changes the order of its channels (remap AA93), where the depth is nearly flat. Fog, beams and glows get holes.
 - Killzone 3 has the same copy and the same remap. NVIDIA cards mostly do not make it (TK_DEPTH reads the D24 image itself); AMD has no D24S8, so there every read of the depth goes through it. All 1-sample here.
+- Since 30 December 2026 Mesa's driver for AMD (Linux, the Steam Deck) reads it where it is too (`vk.depth_direct`, STEAMDECK.md): the card's 32-bit depth is fetched and the program rounds it to 24 bits as the conversion did. AMD's driver for Windows is unchanged.
 - The way round: `vk.depth_ordered`, `surface_ordered` (surface.cpp) keeps a second copy in the order the programs read, and the view keeps the image's own order. RX 460 to 590 and their generation get it always, other AMD cards with
   the maker's driver after a test at the start (`gpu/depth_test.cpp`, log "depth test: ..."). Other makers' cards: nothing changes.
 - **Trap, not in K2XPC:** `surface_written` keeps the version of a copy level with the surface's and marks it `touched`. Asking for the version alone gives old depth (8 failures in "depth read").

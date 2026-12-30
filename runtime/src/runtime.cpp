@@ -14,7 +14,19 @@
 #include <csignal>
 #include <cstdlib>
 #include <exception>
+#ifdef _WIN32
 #include <new.h>
+#else
+#include <cerrno>
+#include <cstring>
+#include <ctime>
+#include <dlfcn.h>
+#include <new>
+#include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/resource.h>
+#include <unistd.h>
+#endif
 #include <stdexcept>
 #include <utility>
 #include <map>
@@ -89,18 +101,25 @@ static bool playing = false; // the game itself, not the launcher or the prepari
 void memory_log() { playing = true; const MemoryLeft m = memory_left(); kz_log("memory: %llu MB, %llu free; with the page file %llu MB, %llu left", m.all, m.free, m.limit, m.left); }
 static void memory_told() { // after the reason has been written
     const MemoryLeft m = memory_left(); spare_give(); fprintf(stderr, "  memory: %llu MB, %llu free; with the page file %llu MB, %llu left\n", m.all, m.free, m.limit, m.left); fflush(stderr);
+#ifdef _WIN32
     // The player is told too, by a K3XPC of its own (main.cpp, --no-memory): this one is about to end, and only then is there memory again. KZ_MEMORY_BOX=0: not
     if (!playing || !(no_memory || m.left < 300)) return; if (const char* e = getenv("KZ_MEMORY_BOX"); e && *e == '0') return;
     wchar_t me[1024], cmd[1100]; if (!GetModuleFileNameW(nullptr, me, 1024)) return; swprintf(cmd, 1100, L"\"%ls\" --no-memory %d", me, text_lang()); STARTUPINFOW si{ sizeof si }; PROCESS_INFORMATION pi;
     if (CreateProcessW(me, cmd, nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) AllowSetForegroundWindow(pi.dwProcessId);
+#endif
 }
 
 static thread_local const CONTEXT* fault_context; // the host registers of an access violation: generated functions keep the guest's registers in them, so they say more than those of the context
+#ifdef _WIN32
+#define KZ_REG(win, lin) fault_context->win
+#else
+#define KZ_REG(win, lin) (unsigned long long)((const ucontext_t*)fault_context)->uc_mcontext.gregs[REG_##lin]
+#endif
 static void fatal_memory() { // tests: KZ_FATAL_MEM=FILE,FROM,TO,FROM,TO..: this guest memory as it was at the failure, one range after the other, then 16 KB of the host stack
     static const char* const e = getenv("KZ_FATAL_MEM"); if (!e) return; std::string n = e; const size_t c = n.find(','); if (c == n.npos) return; const char* p = e + c; n.resize(c); struct R { u32 a, b; std::vector<u8> d; }; std::vector<R> v;
     while (*p == ',') { char* q; const u32 a = strtoul(p + 1, &q, 16), b = strtoul(q + 1, &q, 16); p = q; v.push_back({ a, b, std::vector<u8>(b - a) }); }
     for (auto& r : v) { SIZE_T got; for (u32 o = 0; o < r.b - r.a; o += 0x1000) ReadProcessMemory(GetCurrentProcess(), g_mem + r.a + o, r.d.data() + o, 0x1000, &got); }
-    std::vector<u8> st(0x4000); SIZE_T got; const u64 sp = fault_context ? fault_context->Rsp : (u64)_AddressOfReturnAddress(); for (u32 o = 0; o < 0x4000; o += 0x1000) ReadProcessMemory(GetCurrentProcess(), (void*)(sp + o), st.data() + o, 0x1000, &got);
+    std::vector<u8> st(0x4000); SIZE_T got; const u64 sp = fault_context ? KZ_REG(Rsp, RSP) : (u64)_AddressOfReturnAddress(); for (u32 o = 0; o < 0x4000; o += 0x1000) ReadProcessMemory(GetCurrentProcess(), (void*)(sp + o), st.data() + o, 0x1000, &got);
     if (FILE* f = fopen(n.c_str(), "wb")) { for (auto& r : v) fwrite(r.d.data(), 1, r.d.size(), f); fwrite(st.data(), 1, st.size(), f); fclose(f); }
 }
 [[noreturn]] void kz_fatal(PPUContext* ctx, const char* fmt, ...) {
@@ -108,7 +127,7 @@ static void fatal_memory() { // tests: KZ_FATAL_MEM=FILE,FROM,TO,FROM,TO..: this
     fatal_memory();
     char b[2048]; va_list v; va_start(v, fmt); vsnprintf(b, sizeof b, fmt, v); va_end(v);
     kz_log_flush(); fprintf(stderr, "\nFATAL on thread %u (%s): %s\n", tl_thread ? tl_thread->id : 0, tl_thread ? tl_thread->name.c_str() : "host", b);
-    if (const CONTEXT* h = fault_context) fprintf(stderr, "  host rax %llX rcx %llX rdx %llX rbx %llX rsp %llX rbp %llX rsi %llX rdi %llX\n  host r8 %llX r9 %llX r10 %llX r11 %llX r12 %llX r13 %llX r14 %llX r15 %llX; guest memory at %llX\n", h->Rax, h->Rcx, h->Rdx, h->Rbx, h->Rsp, h->Rbp, h->Rsi, h->Rdi, h->R8, h->R9, h->R10, h->R11, h->R12, h->R13, h->R14, h->R15, (u64)g_mem);
+    if (fault_context) fprintf(stderr, "  host rax %llX rcx %llX rdx %llX rbx %llX rsp %llX rbp %llX rsi %llX rdi %llX\n  host r8 %llX r9 %llX r10 %llX r11 %llX r12 %llX r13 %llX r14 %llX r15 %llX; guest memory at %llX\n", KZ_REG(Rax, RAX), KZ_REG(Rcx, RCX), KZ_REG(Rdx, RDX), KZ_REG(Rbx, RBX), KZ_REG(Rsp, RSP), KZ_REG(Rbp, RBP), KZ_REG(Rsi, RSI), KZ_REG(Rdi, RDI), KZ_REG(R8, R8), KZ_REG(R9, R9), KZ_REG(R10, R10), KZ_REG(R11, R11), KZ_REG(R12, R12), KZ_REG(R13, R13), KZ_REG(R14, R14), KZ_REG(R15, R15), (u64)g_mem);
     if (ctx) dump(*ctx);
     memory_told(); if (gcm_flips()) gcm_report();
     kz_end(3);
@@ -123,7 +142,11 @@ void kz_unimplemented(PPUContext& c, u32 at, u32 w) { kz_fatal(&c, "unimplemente
 // the time base, the system time and the times of sound blocks all come from it. {stopped at, time lost} change together, as one published pair.
 struct GuestClock { s64 stopped, lost; }; static GuestClock clocks[64]; static std::atomic<const GuestClock*> clock_now{ &clocks[0] }; static std::mutex clock_lock;
 static s64 qpc() { LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart; }
+#ifdef _WIN32
 static const u64 qpc_hz = [] { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return (u64)f.QuadPart; }();
+#else
+static constexpr u64 qpc_hz = 10000000; // winlite.cpp's; a constant, because the divisions below are done some 10,000 times a frame
+#endif
 static u64 guest_qpc() { const GuestClock* c = clock_now.load(std::memory_order_acquire); return (u64)((c->stopped ? c->stopped : qpc()) - c->lost); }
 void kz_clock_stop(bool stop) {
     std::lock_guard g(clock_lock); const GuestClock* c = clock_now.load(); if (stop == (c->stopped != 0)) return; static u32 n = 0; GuestClock& next = clocks[++n % 64];
@@ -158,6 +181,7 @@ void mem_commit(u32 a, u32 n) {
 #endif
 static constexpr u32 MAP_LO = 0x30000000, MAP_HI = KZ_MAP_HI;
 static std::mutex view_lock; static std::map<u32, u32> view_free; // placeholder runs: address -> size
+#ifdef _WIN32
 static decltype(&VirtualAlloc2) p_alloc2; static decltype(&MapViewOfFile3) p_map3; static decltype(&UnmapViewOfFile2) p_unmap2;
 void mem_init() {
     HMODULE k = GetModuleHandleW(L"kernelbase.dll"); p_alloc2 = (decltype(p_alloc2))GetProcAddress(k, "VirtualAlloc2"); p_map3 = (decltype(p_map3))GetProcAddress(k, "MapViewOfFile3"); p_unmap2 = (decltype(p_unmap2))GetProcAddress(k, "UnmapViewOfFile2");
@@ -194,6 +218,35 @@ void section_unmap(u32 a, u32 n) {
     if (sz != n && !VirtualFree(g_mem + lo, sz, MEM_RELEASE | MEM_COALESCE_PLACEHOLDERS)) kz_fatal(nullptr, "cannot join guest address space at %08X (error %lu)", lo, GetLastError());
     view_free[lo] = sz;
 }
+#else
+// Linux: one reservation of address space; a shared memory object is a file in memory (memfd), mapped over a part of it wherever the guest asks for it. The console's video memory is one too, with its second view beside.
+void mem_init() {
+    rlimit files; if (!getrlimit(RLIMIT_NOFILE, &files)) { files.rlim_cur = files.rlim_max; setrlimit(RLIMIT_NOFILE, &files); } // each shared memory object is one
+    const u64 all = (1ull << 32) + 0x10000;      // as above: the last 64 KB stay unmapped
+    void* p = mmap(nullptr, all, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0); if (p == MAP_FAILED) kz_fatal(nullptr, "cannot reserve guest address space (%s)", strerror(errno));
+    g_mem = (u8*)p; winlite_watch_pages(g_mem, all); if (getenv("KZ_KBM_LOG")) kz_log("guest memory at %p", g_mem); view_free[MAP_LO] = MAP_HI - MAP_LO;
+    if (const char* e = getenv("KZ_LOCAL_VIEW"); MAP_HI == VIDEO && !(e && *e == '0')) {
+        const int f = memfd_create("console video memory", MFD_CLOEXEC); if (f < 0 || ftruncate(f, VIDEO_SIZE)) kz_fatal(nullptr, "cannot create the console's video memory (%s)", strerror(errno));
+        void* const v = mmap(nullptr, VIDEO_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, f, 0); if (v == MAP_FAILED || mmap(g_mem + VIDEO, VIDEO_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, f, 0) == MAP_FAILED) kz_fatal(nullptr, "cannot map the console's video memory (%s)", strerror(errno));
+        close(f); g_video = (u8*)v; winlite_pages_are(g_mem + VIDEO, VIDEO_SIZE, PAGE_READWRITE);
+        std::thread([] { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST); for (u32 i = 0; i < VIDEO_SIZE; i += 4096) { std::atomic_ref<u32> w(*(u32*)(g_video + i)); u32 v = w.load(); w.compare_exchange_strong(v, v); } }).detach(); // as above: each page's first write now, not in the middle of the game
+    }
+}
+void* section_create(u32 n) { const int f = memfd_create("k3xpc shared memory", MFD_CLOEXEC); if (f < 0) return nullptr; if (ftruncate(f, n)) { close(f); return nullptr; } return (void*)(intptr_t)(f + 1); } // zeroed
+void section_close(void* s) { close((int)(intptr_t)s - 1); }
+bool section_map(void* s, u32 a, u32 n, bool readonly) {
+    std::lock_guard g(view_lock); auto i = view_free.upper_bound(a); if (a & 0xFFFF || n & 0xFFFF || i == view_free.begin()) return false; --i; u32 f = i->first, fs = i->second; if ((u64)a + n > (u64)f + fs) return false;
+    if (mmap(g_mem + a, n, readonly ? PROT_READ : PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, (int)(intptr_t)s - 1, 0) == MAP_FAILED) kz_fatal(nullptr, "cannot map shared memory at %08X (%s)", a, strerror(errno));
+    winlite_pages_are(g_mem + a, n, readonly ? PAGE_READONLY : PAGE_READWRITE); view_free.erase(i); if (a > f) view_free[f] = a - f; if (a + n < f + fs) view_free[a + n] = f + fs - a - n; return true;
+}
+void section_unmap(u32 a, u32 n) {
+    std::lock_guard g(view_lock); if (mmap(g_mem + a, n, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) == MAP_FAILED) kz_fatal(nullptr, "cannot unmap shared memory at %08X (%s)", a, strerror(errno));
+    winlite_pages_are(g_mem + a, n, 0); rsx_discard(a, n);
+    auto i = view_free.lower_bound(a); u32 lo = a, sz = n; if (i != view_free.end() && i->first == a + n) { sz += i->second; i = view_free.erase(i); }
+    if (i != view_free.begin()) { auto p = std::prev(i); if (p->first + p->second == a) { lo = p->first; sz += p->second; view_free.erase(p); } }
+    view_free[lo] = sz;
+}
+#endif
 u32 mem_alloc(u32 n, u32 align) {
     std::lock_guard g(mem_lock);
     n = (n + 0xFFFF) & ~0xFFFFu; if (align < 0x10000) align = 0x10000;
@@ -240,6 +293,10 @@ void thread_prompt() { if (static const bool on = [] { const char* e = getenv("K
 static bool for_sound(const std::string& n) { for (const char* s : { "snd_stream_service_thread", "StreamManager", "AmadeusScheduler", "brbDriver", "brbClient", "Bink Snd" }) if (n == s) return true; return false; }
 static const bool exact_main = [] { const char* e = getenv("KZ_EXACT_MAIN"); return e ? *e != '0' : cpu_count() >= 8; }();
 static bool short_poll() { thread_local const bool main = exact_main && tl_thread && tl_thread->name == "main"; return main; }
+#ifndef _WIN32
+// Linux wakes a thread within some 5 us of the time it asked for (timer slack 1 ns, runtime start), so nothing here waits awake: on a Steam Deck the processor and the graphics chip share 15 W, and what one wastes the other lacks.
+void nap(u64 us) { static thread_local bool sharp; if (!sharp) { sharp = true; prctl(PR_SET_TIMERSLACK, 1ul, 0, 0, 0); } timespec t{ (time_t)(us / 1000000), (long)(us % 1000000) * 1000 }; nanosleep(&t, nullptr); }
+#endif
 void sleep_us(u64 us) {
     static const u64 hz = [] { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return (u64)f.QuadPart; }();
     auto now = [] { LARGE_INTEGER t; QueryPerformanceCounter(&t); return (u64)t.QuadPart; };
@@ -248,7 +305,12 @@ void sleep_us(u64 us) {
     if (us >= 1000 || t - polling_since > (short_poll() ? hz / 50 : hz / 1000)) {
         LARGE_INTEGER due; due.QuadPart = -(LONGLONG)std::clamp<u64>(us, 400, 1ull << 40) * 10;
         if (timer && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(timer, INFINITE); else Sleep((DWORD)std::max<u64>(us / 1000, 1));
-    } else for (const u64 end = t + us * hz / 1000000; now() < end;) { if (us > 20) SwitchToThread(); for (int i = 0; i < 8; i++) _mm_pause(); }
+    }
+#ifndef _WIN32
+    else if (us > 5) nap(us);
+    else if (t - polling_since > hz / 100000) nap(40); // the main thread asks some thousand times a frame, a few us apart, whether jobs are done; the first 10 us awake, then with short sleeps
+#endif
+    else for (const u64 end = t + us * hz / 1000000; now() < end;) { if (us > 20) SwitchToThread(); for (int i = 0; i < 8; i++) _mm_pause(); }
     last = now();
 }
 
@@ -347,8 +409,12 @@ static LONG CALLBACK on_fault(EXCEPTION_POINTERS* e) {
         fault_context = e->ContextRecord;
         u64 a = r.ExceptionInformation[1] - (u64)g_mem;
         if (a < (1ull << 32) + 0x10000) { // where in the host code: a generated function of the game module, named by its PDB (llvm-symbolizer)
+#ifdef _WIN32
             HMODULE m = nullptr; wchar_t mn[MAX_PATH] = L"?"; GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)r.ExceptionAddress, &m); if (m) GetModuleFileNameW(m, mn, MAX_PATH);
             const wchar_t* base_name = wcsrchr(mn, L'\\'); kz_fatal(&tl_thread->ctx, "guest %s of unmapped address %08llX (host code %ls+%llX)", r.ExceptionInformation[0] ? "write" : "read", a, base_name ? base_name + 1 : mn, (u64)((u8*)r.ExceptionAddress - (u8*)m));
+#else
+            std::string at; winlite_calls(at, e->ContextRecord); kz_fatal(&tl_thread->ctx, "guest %s of unmapped address %08llX (host code%s)", r.ExceptionInformation[0] ? "write" : "read", a, at.c_str());
+#endif
         }
         kz_fatal(&tl_thread->ctx, "host access violation at %p, address %llX", r.ExceptionAddress, r.ExceptionInformation[1]);
     }
@@ -356,6 +422,7 @@ static LONG CALLBACK on_fault(EXCEPTION_POINTERS* e) {
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
+#ifdef _WIN32
 // The calls that led to a place in the host's code: offsets into kz2.exe and k2xpc_game.dll. llvm-symbolizer --obj=kz2.exe --relative-address ...
 static void told_stack(std::string& o, CONTEXT c) {
     char b[400]; for (int i = 0; i < 24 && c.Rip; i++) { HMODULE m = nullptr; wchar_t mn[MAX_PATH] = L"?"; GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)c.Rip, &m); if (m) GetModuleFileNameW(m, mn, MAX_PATH);
@@ -379,6 +446,19 @@ static void on_abort(int) { if (told_end.exchange(true)) Sleep(INFINITE); spare_
     o += ", at"; told_stack(o, c); o += "\n"; kz_log_flush(); fputs(o.c_str(), stderr); fflush(stderr); memory_told(); TerminateProcess(GetCurrentProcess(), 3); }
 static const bool faults_told = [] { SetUnhandledExceptionFilter(on_nobodys_fault); _set_new_handler(on_no_memory); signal(SIGABRT, on_abort);
     if (const char* e = getenv("KZ_TRAP_TEST")) std::thread([e] { char* k; Sleep(strtoul(e, &k, 10)); if (*k == 'a') abort(); if (*k == 't') throw std::runtime_error("a test"); if (*k == 'm') { static volatile size_t much = (size_t)1 << 46; static char* volatile p; p = new char[much]; } __builtin_trap(); }).detach(); return true; }(); // KZ_TRAP_TEST=MS: tests it; MSa an abort, MSt an exception, MSm more memory than there is
+#else
+// The same on Linux: a signal nobody took, memory that cannot be had, abort. The calls that led there as offsets into K3XPC and k3xpc_game.so (llvm-symbolizer --obj=... --relative-address). KZ_TRAP_TEST as above.
+static std::atomic<bool> told_end{ false };
+static void tell_end(const char* what, const CONTEXT* from) {
+    if (told_end.exchange(true)) Sleep(INFINITE); spare_give(); std::string o; char b[400]; wchar_t* name = nullptr; GetThreadDescription(GetCurrentThread(), &name); snprintf(b, sizeof b, "\nFATAL on thread %u (%ls): %s, at", tl_thread ? tl_thread->id : 0, name ? name : L"", what); o = b;
+    winlite_calls(o, from); o += "\n"; kz_log_flush(); fputs(o.c_str(), stderr); fflush(stderr); memory_told(); TerminateProcess(GetCurrentProcess(), 3);
+}
+static LONG on_nobodys_fault(EXCEPTION_POINTERS* e) { char b[120]; auto& r = *e->ExceptionRecord; snprintf(b, sizeof b, r.ExceptionCode == EXCEPTION_ACCESS_VIOLATION ? "exception %08X (address %llX)" : "exception %08X", (unsigned)r.ExceptionCode, (unsigned long long)r.ExceptionInformation[1]); tell_end(b, e->ContextRecord); return EXCEPTION_EXECUTE_HANDLER; }
+static void on_no_memory() { spare_give(); no_memory = true; tell_end("out of memory", nullptr); }
+static void on_abort(int) { std::string w = "the program ended itself (abort)"; if (auto x = std::current_exception()) try { std::rethrow_exception(x); } catch (const std::exception& e) { w += std::string(", ") + e.what(); } catch (...) { w += ", an exception"; } tell_end(w.c_str(), nullptr); }
+static const bool faults_told = [] { SetUnhandledExceptionFilter(on_nobodys_fault); std::set_new_handler(on_no_memory); signal(SIGABRT, on_abort);
+    if (const char* e = getenv("KZ_TRAP_TEST")) std::thread([e] { char* k; Sleep(strtoul(e, &k, 10)); if (*k == 'a') abort(); if (*k == 't') throw std::runtime_error("a test"); if (*k == 'm') { static volatile size_t much = (size_t)1 << 46; static char* volatile p; p = new char[much]; } __builtin_trap(); }).detach(); return true; }();
+#endif
 
 // KZ_STACKS=20 writes the guest call stack of every thread 20 s after start, to find out what a hang is waiting for.
 void stacks_now() {

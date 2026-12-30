@@ -13,6 +13,9 @@
 #include <cstring>
 #include <mutex>
 #include <thread>
+#ifndef _WIN32
+#include "canvas.h"
+#endif
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "user32.lib")
 
@@ -22,6 +25,12 @@ struct Px { u8 b, g, r, a; };
 static std::mutex lock; static std::vector<KeyCap> wanted; static u32 sheet, generation, drawn; static bool building; static std::vector<Px> canvas; static std::atomic<bool> shown; static std::atomic<u32> ready;
 
 // ---- drawing
+#ifndef _WIN32
+static int text_width(const std::string& utf8, int height, std::vector<u8>* cover, int* rows) {
+    const std::wstring s = text_wide(utf8.c_str()); const Face f = Face::condensed_bold; const TextSize z = text_measure(f, (float)height, s); const int w = (int)std::ceil(z.w), h = (int)std::ceil(z.h);
+    if (cover) { Canvas c(w, h); c.text(f, (float)height, 0, 0, s, 0xFFFFFF); cover->resize((size_t)w * h); for (size_t i = 0; i < cover->size(); i++) (*cover)[i] = c.px[i * 4 + 3]; *rows = h; } return w;
+}
+#else
 static int text_width(const std::string& utf8, int height, std::vector<u8>* cover, int* rows) { // coverage of white text, one byte per pixel
     HDC dc = CreateCompatibleDC(nullptr); const std::wstring s = text_wide(utf8.c_str()); HFONT f = CreateFontW(-height, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, VARIABLE_PITCH | FF_SWISS, s.size() > 3 ? L"Bahnschrift SemiBold Condensed" : L"Bahnschrift"); HGDIOBJ of = SelectObject(dc, f); SIZE z{}; GetTextExtentPoint32W(dc, s.c_str(), (int)s.size(), &z);
     if (cover) {
@@ -30,6 +39,7 @@ static int text_width(const std::string& utf8, int height, std::vector<u8>* cove
     }
     SelectObject(dc, of); DeleteObject(f); DeleteDC(dc); return z.cx;
 }
+#endif
 static float box(float x, float y, float cx, float cy, float hw, float hh, float r) { float dx = std::fabs(x - cx) - hw + r, dy = std::fabs(y - cy) - hh + r; return std::min(std::max(dx, dy), 0.f) + std::hypot(std::max(dx, 0.f), std::max(dy, 0.f)) - r; } // distance to a rounded box, negative inside
 static float sheen(float x, float y) { return .20f * std::max(0.f, 1 - std::hypot(x, y)); } // the soft light at the top of Killzone 3's buttons
 static float in(float d, float soft = .6f) { return std::clamp(.5f - d / soft, 0.f, 1.f); }

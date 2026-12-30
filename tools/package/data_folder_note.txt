@@ -16,6 +16,6 @@ For example:
   UPDATE AND GAME DATA HERE\Update 1.14\USRDIR\added_data_ps3.psarc
   UPDATE AND GAME DATA HERE\DLC\dlc_1_data_ps3.psarc
 
-Other discs of Killzone 3 (Asia) have not been tested. They work if their own update 1.14 holds the same game code; K3XPC checks it.
+Other discs of Killzone 3 have not been tested. They work if their own update 1.14 holds the same game code; K3XPC checks it.
 
 Then press SCAN AGAIN in K3XPC (or start it again). K3XPC only reads these files: it never changes them.

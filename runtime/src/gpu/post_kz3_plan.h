@@ -8,8 +8,12 @@
 //   +10            where the tile goes     +14  tile width << 16 | height     +18  row length of the output << 16 | flags (low 4 bits: the tile touches the
 //   left 1, right 2, top 4, bottom 8 edge)     +1C  tile x << 24 | tiles across << 16 | tile y << 8 | tiles down     +20  bytes per pixel << 24
 #pragma once
+#include <emmintrin.h>
+#include <array>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -23,6 +27,7 @@ struct Node {
     s32 param = -1; u32 nparam = 0;                   // the first block of parameters: index into Plan::params, words
     u32 pic = 0, pic_size = 0;                        // further blocks, when they are one piece of memory (ILRSharp: a picture)
     u32 tw = 0, th = 0;                               // the tiles
+    s32 table = -1;                                   // tables(): index into Plan::params
 };
 struct Plan { std::vector<Node> nodes; std::vector<u32> params; std::string why; };
 
@@ -93,6 +98,38 @@ inline bool meter_of(const Node& n, u32& tiles, u32& shift) { // tiles of a Bloo
 struct Meter { u32 ea, first, tiles, shift; }; // main memory's word, the first of its sums
 inline std::vector<Meter> meters(const Plan& p) { std::vector<Meter> r; u32 k = 0; for (auto& n : p.nodes) if (n.prog == P_CAPTURE) { u32 t, s; if (k < METERS && n.param >= 0 && n.nparam == 136 && meter_of(n, t, s)) r.push_back({ p.params[n.param + 134], k * METER, t, s }); k++; } return r; }
 inline u32 meter_sum(const Meter& m, const u32* sums) { u32 r = 0; for (u32 i = 0; i < m.tiles; i++) r += sums[m.first + i] >> m.shift; return r; } // each job rounds down
+// ---- for the shader that uses the card's own arithmetic (glsl/post_kz3_fx.comp, NATIVE): where the vignette and the two programs of the lens reflections stand at each column and row. The console's programs
+// step through their tiles with sums that are cut off, so that a place depends on all steps before it; these places are the same in every frame, and here they are made once instead of anew for every pixel.
+// The numbers are the SPU's: every step cut off towards zero, a product with a sum cut off once (in double precision nothing is lost before that).
+struct Cut { // while it lives, this thread's floats are cut off and tiny ones are zero
+    const u32 was = _mm_getcsr(); Cut() { _mm_setcsr(0x1F80 | 0x6000 | 0x8040); } ~Cut() { _mm_setcsr(was); }
+    static float back(const volatile double& v) { return (float)v; }
+    static float mul(float a, float b) { volatile double x = a, y = b, r = x * y; return back(r); } static float add(float a, float b) { volatile double x = a, y = b, r = x + y; return back(r); } static float sub(float a, float b) { return add(a, -b); }
+    static float fma(float a, float b, float c) { volatile double x = a, y = b, p = x * y, r = p + c; return back(r); } static float recip(float a) { volatile float one = 1, x = a, r = one / x; return r; }
+    static float inv(u32 n) { const float v = (float)n, r = recip(v); return fma(fma(-r, v, 1), r, r); }
+};
+inline bool tables(Plan& p) { // false: there is something this cannot do, the shader has to step by itself (the one without NATIVE)
+    static std::map<std::array<u32, 5>, std::vector<u32>> made; const auto bits = [](float f) { u32 u; memcpy(&u, &f, 4); return u; };
+    for (auto& n : p.nodes) { if (n.prog != P_VIGNETTE && n.prog != P_ILR && n.prog != P_ILRSHARP) continue; if (!n.tw || !n.th || n.w % n.tw || n.h % n.th || n.w > 2048 || n.h > 2048 || (n.prog == P_ILR ? n.w % 20 : n.prog == P_ILRSHARP ? n.tw % 20 : n.tw % 4)) return false;
+        auto& t = made[{ n.prog, n.w, n.h, n.tw, n.th }];
+        if (t.empty()) { Cut c; const u32 cols = n.w / n.tw, rows = n.h / n.th; const float ic = c.inv(cols), ir = c.inv(rows);
+            if (n.prog == P_ILR) { // each row: the first pixel of each of the four lanes, and y; at the end the step
+                const float fw = (float)n.w, fh = (float)n.h, rw = c.recip(fw), rh = c.recip(fh); float a = c.mul(2, rw); const float dx = c.fma(c.fma(-a, fw, 2), rw, a); a = c.mul(2, rh); const float dy = c.fma(c.fma(-a, fh, 2), rh, a), d4 = c.mul(dx, 4);
+                float x[4] = { -1, c.sub(dx, 1), c.sub(c.add(dx, dx), 1), c.fma(dx, 3, -1) }, y = -1;
+                for (u32 r = 0; r < n.h; r++) { for (float v : x) t.push_back(bits(v)); t.push_back(bits(y)); for (float& v : x) { for (u32 k = 0; k < n.w / 20 * 5; k++) v = c.add(v, d4); v = c.sub(v, 2); } y = c.add(y, dy); }
+                t.push_back(bits(d4));
+            } else if (n.prog == P_VIGNETTE) { // X of every column, Y of every row
+                for (u32 i = 0; i < cols; i++) { const float x0 = c.mul(ic, (float)i), X0 = c.fma(x0, 2, -1), X1 = c.fma(c.add(x0, ic), 2, -1), d4 = c.mul(c.sub(X1, X0), c.recip((float)n.tw * 0.25f)); float x[4]; for (int k = 0; k < 4; k++) x[k] = c.fma(d4, (float)(k - 4) * 0.25f, X0);
+                    for (u32 k = 0; k < n.tw; k++) t.push_back(bits(x[k & 3] = c.add(x[k & 3], d4))); }
+                for (u32 i = 0; i < rows; i++) { const float y0 = c.mul(ir, (float)i), dy = c.mul(c.inv(n.th), c.sub(c.add(y0, ir), y0)); float y = y0; for (u32 k = 0; k < n.th; k++) { t.push_back(bits(c.fma(y, 2, -1))); y = c.add(y, dy); } }
+            } else { // ILRSharp: Y of every row; the step of every tile; the first pixels of the four lanes in every row of a tile, tile after tile
+                for (u32 i = 0; i < rows; i++) { const float y0 = c.mul(ir, (float)i), Y0 = c.fma(y0, 2, -1), dy = c.mul(c.inv(n.th), c.sub(c.fma(c.add(y0, ir), 2, -1), Y0)); float y = Y0; for (u32 k = 0; k < n.th; k++) { t.push_back(bits(y)); y = c.add(y, dy); } }
+                std::vector<float> x(cols * 4), d4(cols), D(cols); for (u32 i = 0; i < cols; i++) { const float x0 = c.mul(ic, (float)i), X0 = c.fma(x0, 2, -1); D[i] = c.sub(c.fma(c.add(x0, ic), 2, -1), X0); const float dx = c.mul(c.inv(n.tw), D[i]); d4[i] = c.mul(dx, 4); t.push_back(bits(d4[i])); for (int k = 0; k < 4; k++) x[i * 4 + k] = c.fma(dx, (float)k, X0); }
+                for (u32 r = 0; r < n.th; r++) { for (float v : x) t.push_back(bits(v)); for (u32 i = 0; i < cols * 4; i++) { for (u32 k = 0; k < n.tw / 4; k++) x[i] = c.add(x[i], d4[i / 4]); x[i] = c.sub(x[i], D[i / 4]); } }
+            } }
+        n.table = (s32)p.params.size(); p.params.insert(p.params.end(), t.begin(), t.end()); }
+    return true;
+}
 inline bool steps(const Plan& p, u32 base, u32 params_at, std::vector<Step>& out, std::string& why, u32 sums_at = 0) {
     u32 captures = 0;
     std::vector<Range> wrote, read; auto fail = [&](const Node& n, const char* what) { char b[160]; snprintf(b, sizeof b, "node %08X (wws%u, flags %X): %s", n.ea, n.prog, n.flags, what); why = b; return false; };
@@ -117,12 +154,12 @@ inline bool steps(const Plan& p, u32 base, u32 params_at, std::vector<Step>& out
         case P_CAPTURE: if (!in(0, 4, n.w, n.h) || !in(1, 4, n.w, n.h) || n.in[2] || !wide || n.nparam != 136 || v != 0x200) return fail(n, "shape"); s.op = CAPTURE; s.c.tw = (s32)n.tw; s.c.th = (s32)n.th;
             if (u32 t, sh; !meter_of(n, t, sh) || captures >= METERS) return fail(n, "tiles of the exposure meter"); else { s.c.kind = (s32)sh; s.c.pic = sums_at ? (s32)(sums_at + captures * METER) : 0; } captures++; break;
         case P_INTEGRATE: if (!in(0, 8, n.w, n.h) || n.in[1] || n.in[2] || wide || n.nparam != 4 || v != 0x200) return fail(n, "shape"); s.op = INTEGRATE; break;
-        case P_VIGNETTE: if (!in(0, 4, n.w, n.h) || n.in[1] || n.in[2] || wide || n.nparam != 4 || v != 0x200) return fail(n, "shape"); s.op = VIGNETTE; s.c.tw = (s32)n.tw; s.c.th = (s32)n.th; break;
-        case P_ILR: if (!in(0, 4, n.w, n.h) || n.in[1] || n.in[2] || wide || v || n.w > 256 || n.h > 256 || n.tw != n.w || n.th != n.h || n.w % 20 || n.nparam) return fail(n, "shape"); s.op = ILR; break; // one job; it works in blocks of 20 pixels
+        case P_VIGNETTE: if (!in(0, 4, n.w, n.h) || n.in[1] || n.in[2] || wide || n.nparam != 4 || v != 0x200) return fail(n, "shape"); s.op = VIGNETTE; s.c.tw = (s32)n.tw; s.c.th = (s32)n.th; if (n.table >= 0) s.c.kind = (s32)params_at + n.table; break;
+        case P_ILR: if (!in(0, 4, n.w, n.h) || n.in[1] || n.in[2] || wide || v || n.w > 256 || n.h > 256 || n.tw != n.w || n.th != n.h || n.w % 20 || n.nparam) return fail(n, "shape"); s.op = ILR; if (n.table >= 0) s.c.kind = (s32)params_at + n.table; break; // one job; it works in blocks of 20 pixels
         case P_ILRSHARP: { // adds a part (parameters 4..7: x0, y0, x1, y1; rows of parameter 0 bytes) of the picture behind the parameters to its own output; works in blocks of 20 pixels
             if (n.in[0] || n.in[1] || !n.in[2] || wide || n.nparam != 8 || v != 0x1200 || !n.pic || n.tw % 20) return fail(n, "shape");
             const u32* q = &p.params[n.param]; if (!q[0] || q[0] & 3 || q[4] >= q[6] || q[5] >= q[7] || (q[6] - q[4]) & 1 || q[6] * 4 > q[0] || (uint64_t)q[7] * q[0] > n.pic_size) return fail(n, "picture");
-            s.op = ILRSHARP; s.c.tw = (s32)n.tw; s.c.th = (s32)n.th; break; }
+            s.op = ILRSHARP; s.c.tw = (s32)n.tw; s.c.th = (s32)n.th; if (n.table >= 0) s.c.kind = (s32)params_at + n.table; break; }
         case P_GRAIN: if (!in(0, 4, n.w, n.h) || !in(1, 4, n.w, n.h) || n.in[2] || wide || n.nparam != 132 || v != 0x200) return fail(n, "shape"); s.op = GRAIN; break;
         default: return fail(n, "a program that is not done");
         }
@@ -164,7 +201,7 @@ inline bool lift(const std::vector<Step>& in, s32 E, s32 S, std::vector<Step>& o
     for (auto& s : in) if (big(s) && (s.op == MOTION || s.op == DOF)) { if (C && C != s.c.src) return false; C = s.c.src; if (s.op == DOF) { if (F && F != s.c.src2) return false; F = s.c.src2; } }
     bool have_e = false, have_f = false, after = false; std::vector<Range> stale; const auto old = [&](s32 a, s32 row, s32 rows) { if (!a) return false; for (auto& r : stale) if (r.hits((u32)a, (u32)(row * rows))) return true; return false; }; // what was made at the other size only
     for (Step s : in) {
-        const Push& c = s.c; Step n = s; n.wait = true; n.c.w = w; n.c.h = h; n.c.ds = w; int op = -1;
+        const Push& c = s.c; Step n = s; n.wait = true; if (s.op == VIGNETTE) n.c.kind = 0; n.c.w = w; n.c.h = h; n.c.ds = w; int op = -1;
         if (big(s) && F && c.dst == F && F != E) {
             if (s.op == ZERO) { op = HI_ZERO; n.c.kind = 1; } else if (s.op == UPSAMPLE && (c.kind == 0 || c.kind == 4)) { op = HI_FUZZ; if (c.kind == 4 && !have_f) l.fuzzy = F; } else return false;
             have_f = true; if (old(c.src, c.ss, c.sh)) return false;

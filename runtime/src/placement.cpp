@@ -11,6 +11,9 @@
 // KZ_PLACE=letters overrides, KZ_PLACE_FILE=path for tests (read twice a second, changes logged with the flip): the roles whose threads keep to the performance cores:
 // j the SPU job workers, q the graphics queue, r the recorder, m the engine's main thread, t the task workers; e puts the task workers on the efficiency cores, s the job workers. 0: as Windows likes.
 // On a processor with one kind of core nothing is done.
+#ifndef _WIN32
+void thread_role(char) {} // the Steam Deck has one kind of core
+#else
 #include "cpus.h"
 #include "runtime.h"
 #include "gcm.h"
@@ -54,3 +57,4 @@ void thread_role(char role) { // the calling thread: 'm', 'q', 'r', 'j' or 'e' (
     HANDLE h = nullptr; if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &h, THREAD_SET_LIMITED_INFORMATION | THREAD_QUERY_LIMITED_INFORMATION, FALSE, 0)) return;
     std::lock_guard g(lock); placed.push_back({ role, h }); apply(placed.back());
 }
+#endif

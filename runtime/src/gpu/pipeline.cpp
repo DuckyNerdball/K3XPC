@@ -215,7 +215,7 @@ struct Stages { // the parts that engine and helper pipelines share
 static std::array<std::vector<u32>, 2> translate(const PipeKey& k) { // throws Unhandled
     VProg* v = vprog_by_id(k.vprog); FProg* p = fprog_by_id(k.fprog);
     VpOptions vo; memcpy(vo.attr, k.attr, sizeof k.attr); vo.reads = k.reads; vo.points = k.points;
-    FpOptions fo; fo.control = k.control; memcpy(fo.tex, k.tex, 16); fo.alpha_func = k.alpha_func; fo.srgb = k.srgb; fo.stipple = k.stipple; fo.point_sprite = k.sprite; fo.centroid = k.centroid; fo.samples = k.samples; fo.expand = k.expand; fo.outputs = 0; for (int i = 0; i < 4; i++) if (k.color[i]) fo.outputs |= 1 << i;
+    FpOptions fo; fo.real_half = vk.real_half; fo.depth32 = vk.depth24 == VK_FORMAT_D32_SFLOAT_S8_UINT; fo.control = k.control; memcpy(fo.tex, k.tex, 16); fo.alpha_func = k.alpha_func; fo.srgb = k.srgb; fo.stipple = k.stipple; fo.point_sprite = k.sprite; fo.centroid = k.centroid; fo.samples = k.samples; fo.expand = k.expand; fo.outputs = 0; for (int i = 0; i < 4; i++) if (k.color[i]) fo.outputs |= 1 << i;
     return { vp_translate(v->code.data(), v->info, vo), fp_translate(p->code.data(), p->info, p->buffered, fo) };
 }
 static void key_forget(const PipeKey& k);
@@ -223,7 +223,11 @@ static thread_local bool wanted_now; // the draw waits for it
 // The threads that prepare pipelines come after all others. When a draw waits for what one of them has begun, they come first until it is there: where processors are short a wait of 1 ms became 60.
 static std::mutex makers_mutex; static std::vector<HANDLE> makers;
 struct Hurry { Hurry() { set(THREAD_PRIORITY_HIGHEST); } ~Hurry() { set(THREAD_PRIORITY_BELOW_NORMAL); } static void set(int p) { std::lock_guard g(makers_mutex); for (HANDLE h : makers) SetThreadPriority(h, p); } };
+#ifndef _WIN32
+static void maker() {}                                            // a thread that has made itself slower cannot be made faster again there, not by another one either
+#else
 static void maker() { HANDLE h; if (DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &h, THREAD_SET_LIMITED_INFORMATION | THREAD_SET_INFORMATION, FALSE, 0)) { std::lock_guard g(makers_mutex); makers.push_back(h); } }
+#endif
 // A program of the game that cannot be made into a pipeline stops the game with what is missing. One that is not in the game's archive (foresee_has) is most likely no program at all, memory the engine uses for
 // something else by now, which fp_check could not tell: its draws are left out and logged.
 static void cannot(const std::string& why, u64 fhash) { if (foresee_has(fhash)) kz_fatal(nullptr, "%s", why.c_str()); static std::atomic<u32> n; const u32 k = ++n; if (k <= 12 || k % 1000 == 0) kz_log("%s (not a program of the game's archive: its draws are left out, %u so far)", why.c_str(), k); }
@@ -291,7 +295,7 @@ static VkPipeline lib_build(const Lib& l) { // throws Unhandled
     case LIB_VERTEX: { VpOptions vo; memcpy(vo.attr, k.attr, sizeof k.attr); vo.reads = k.reads; vo.points = k.points; stage(vp_translate(l.src.code, *l.src.vi, vo), VK_SHADER_STAGE_VERTEX_BIT);
         s.vp.viewportCount = s.vp.scissorCount = 1; s.rs.lineWidth = 1; s.rs.depthClampEnable = k.depth_clamp; s.rs.polygonMode = (VkPolygonMode)k.polygon; s.rs.depthBiasEnable = VK_TRUE; ci.pViewportState = &s.vp; ci.pRasterizationState = &s.rs;
         dy = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_DEPTH_BIAS, VK_DYNAMIC_STATE_LINE_WIDTH, VK_DYNAMIC_STATE_CULL_MODE_EXT, VK_DYNAMIC_STATE_FRONT_FACE_EXT }; break; }
-    case LIB_FRAGMENT: { FpOptions fo; fo.control = k.control; memcpy(fo.tex, k.tex, 16); fo.alpha_func = k.alpha_func; fo.srgb = k.srgb; fo.stipple = k.stipple; fo.point_sprite = k.sprite; fo.centroid = k.centroid; fo.samples = k.samples; fo.expand = k.expand; fo.outputs = 0; for (int i = 0; i < 4; i++) if (k.color[i]) fo.outputs |= 1 << i;
+    case LIB_FRAGMENT: { FpOptions fo; fo.real_half = vk.real_half; fo.depth32 = vk.depth24 == VK_FORMAT_D32_SFLOAT_S8_UINT; fo.control = k.control; memcpy(fo.tex, k.tex, 16); fo.alpha_func = k.alpha_func; fo.srgb = k.srgb; fo.stipple = k.stipple; fo.point_sprite = k.sprite; fo.centroid = k.centroid; fo.samples = k.samples; fo.expand = k.expand; fo.outputs = 0; for (int i = 0; i < 4; i++) if (k.color[i]) fo.outputs |= 1 << i;
         stage(fp_translate(l.src.code, *l.src.fi, *l.src.buffered, fo), VK_SHADER_STAGE_FRAGMENT_BIT); if (t.samples > 2 && k.samples & SAMPLES_MORE) { s.ms.sampleShadingEnable = VK_TRUE; s.ms.minSampleShading = .5f; } ci.pMultisampleState = &s.ms; ci.pDepthStencilState = &s.ds;
         dy = { VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK, VK_DYNAMIC_STATE_STENCIL_WRITE_MASK, VK_DYNAMIC_STATE_STENCIL_REFERENCE, VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE_EXT, VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE_EXT, VK_DYNAMIC_STATE_DEPTH_COMPARE_OP_EXT, VK_DYNAMIC_STATE_DEPTH_BOUNDS_TEST_ENABLE_EXT, VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE_EXT, VK_DYNAMIC_STATE_STENCIL_OP_EXT }; if (vk.feat.depthBounds) dy.push_back(VK_DYNAMIC_STATE_DEPTH_BOUNDS); break; }
     case LIB_INPUT: { static const VkPrimitiveTopology cls[] = { VK_PRIMITIVE_TOPOLOGY_POINT_LIST, VK_PRIMITIVE_TOPOLOGY_LINE_LIST, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST }; s.ia.topology = cls[k.topology_class]; ci.pVertexInputState = &s.vi; ci.pInputAssemblyState = &s.ia; dy = { VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY_EXT }; break; }
@@ -372,7 +376,7 @@ static PipeKey raised(PipeKey k, u32 n, u32 resolve) { // the same draw with oth
 static PipeKey for_list(PipeKey k) { k = plain(k); if (k.depth == VK_FORMAT_D32_SFLOAT_S8_UINT) k.depth = VK_FORMAT_D24_UNORM_S8_UINT; return k; }
 static PipeKey for_card(PipeKey k) {
     if (k.depth != VK_FORMAT_D24_UNORM_S8_UINT && k.depth != VK_FORMAT_D32_SFLOAT_S8_UINT) return k; k.depth = (u16)vk.depth24;
-    if (vk.depth24 != VK_FORMAT_D24_UNORM_S8_UINT) for (u8& t : k.tex) { if (t & TK_MSD) t &= ~TK_MSD; if ((t & 7) == TK_DEPTH) t = (u8)((t & ~7) | TK_2D); } // only a D24 depth is read from the depth image itself (surface_textures)
+    if (!vk.depth_direct) for (u8& t : k.tex) { if (t & TK_MSD) t &= ~TK_MSD; if ((t & 7) == TK_DEPTH) t = (u8)((t & ~7) | TK_2D); } // the depth is not read from the depth image itself (surface_textures)
     return k; }
 static constexpr u32 KEY_VERSION = 2u << 16 | (u32)sizeof(PipeKey);       // raise the high half when the meaning of a key changes
 static std::unordered_map<PipeKey, bool, KeyHash, KeyEq> on_disk; static std::recursive_mutex key_mutex; // the list and its file: the queue thread writes, a thread that fails to make a pipeline takes its key out
@@ -557,7 +561,7 @@ int prepare_pipelines(const PrepareShaders& w, void (*progress)(u32 done, u32 to
     foresee_read(w.gpu, from, std::clamp((w.threads ? w.threads : std::thread::hardware_concurrency()) / 2, 1u, 8u)); // nothing else runs. Mostly the launcher had it done already (--read-shaders)
     const Filled f = list_fill(lists, w.gpu, from, w.eboot, w.known); if (!f.why.empty()) { kz_log("shaders: %s", f.why.c_str()); return -1; }
     kz_log("shaders: %u vertex and %u fragment programs in this copy; %u of %u listed pipelines filled in, %u of other programs", f.vertex, f.fragment, f.filled, f.listed, f.missing); if (f.fragment < 1000 || f.filled < f.listed / 2) { kz_log("shaders: that is far too little for Killzone 3: the game's archive is incomplete or damaged"); return -1; }
-    _wputenv_s(L"KZ_KNOWN_PIPELINES", w.known.c_str()); InitOptions o; o.window = false; o.cache_dir = w.gpu; std::error_code made; std::filesystem::create_directories(w.gpu, made); vk_init(o); refused_load(w.gpu); flight_begin(w.gpu); const u32 threads = w.threads ? w.threads : std::max(1u, std::thread::hardware_concurrency()); // nothing else runs: all of them
+    _wputenv_s(L"KZ_KNOWN_PIPELINES", w.known.wstring().c_str()); InitOptions o; o.window = false; o.cache_dir = w.gpu; std::error_code made; std::filesystem::create_directories(w.gpu, made); vk_init(o); refused_load(w.gpu); flight_begin(w.gpu); const u32 threads = w.threads ? w.threads : std::max(1u, std::thread::hardware_concurrency()); // nothing else runs: all of them
     const u64 before = stat_pipelines; pipeline_init(w.gpu, threads); const u32 whole = (u32)(stat_pipelines - before); std::thread post(post_prepare); // queued; some are already being compiled
     const u32 halves = vk.halves ? foresee_now(w.gpu, from, pipelines_drawn()) : 0, total = whole + halves; if (!vk.halves) kz_log("shaders: this driver makes no pipelines from halves: only the listed ones are prepared");
     for (u32 left; (left = pending + libs_left) > 0; Sleep(100)) if (progress) progress(total - std::min(left, total), total); post.join();

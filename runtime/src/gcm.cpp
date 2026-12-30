@@ -73,7 +73,7 @@ u32 native_descriptor(PPUFunc* f) {
 static void call1(PPUContext& c, u32 fn, u64 a) { if (fn) { c.r[3] = a; guest_call(c, fn); } }
 static std::mutex intr_lock; static u32 pending_flips; static std::vector<u32> pending_user;
 static std::atomic<u64> vblank_skip{ 0 }; void gcm_skip_vblanks() { vblank_skip = vblanks.load(); } // the game stood still (movie_pause.cpp): the blanks meanwhile are not its
-static bool counts_two(int fps) { return fps == 30 || fps == 45; } // the engine's own count of two blanks a frame
+static std::atomic<bool> one_blank{ false }; static bool counts_two(int fps) { return (fps == 30 || fps == 45) && !one_blank; } // the engine's own count of two blanks a frame
 // CUTSCENE FRAME RATE ORIGINAL (cut_fps 30): cut scenes, and 2 s after one ends, run at the console's 30 frames a second whatever FRAME RATE says. The game was
 // only ever run so; faster, the Landing Bay scenes of The Cruiser freed something a character still held (docs/STATUS.md, 19 December 2026). The 2 s cover the
 // moment between two cut scenes in which the game plays for a few frames. UNLOCKED (1): cut scenes at FRAME RATE.
@@ -157,10 +157,17 @@ static void vblank_main() {
         if (every) { bool ok = true; for (int i = 0; i < every && ok; i++) ok = display_wait(); if (ok) { if (!following) kz_log("display: frames follow the monitor, one engine blank every %d refreshes", every); following = on_display = true; QueryPerformanceCounter(&t); next = (double)t.QuadPart; vblanks++; vblanks.notify_all(); SetEvent(vblank_event); continue; } }
         if (following) kz_log("display: frames keep to a timer at %.2f Hz", fps <= 0 ? want : want * 1000.0 / 1001.0); following = on_display = false;
         next += fps <= 0 ? f.QuadPart / want : ntsc * 60.0 / want;
-        for (bool slept = false;;) { // a high resolution timer ends at most 0.5 ms late: it takes all but the last 0.6 ms, which are spun
+#ifdef _WIN32
+        constexpr double SPUN = 0.6; // a high resolution timer ends at most 0.5 ms late: it takes all but the last 0.6 ms, which are spun
+#else
+        constexpr double SPUN = 0.15; // Linux: a few hundredths of a millisecond late (sharp_timers in linux/src/winlite.cpp)
+        { bool one = false; double due = 0; const double step = fps <= 0 ? f.QuadPart / want : ntsc * 60.0 / want; const bool on = follow && !uncapped && display_next((next - step) / f.QuadPart, want, fps == 30 || fps == 45 ? fps : want, due, one); if (on) next = due * f.QuadPart; one_blank = one; // the timer keeps to the screen's refreshes
+          static int told = -1; const int state = on ? (one ? 2 : 1) : 0; if (state != told && (state || told > 0)) kz_log("display: %s", on ? (one ? "frames follow the screen, one engine blank a frame" : "frames follow the screen") : "frames keep to a timer"); told = state; }
+#endif
+        for (bool slept = false;;) {
             QueryPerformanceCounter(&t); const double ms = (next - t.QuadPart) * 1000.0 / f.QuadPart; if (ms <= 0) break;
             if (uncapped) { if (timer) { LARGE_INTEGER due; due.QuadPart = -(LONGLONG)(ms * 10000); if (SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(timer, INFINITE); } else Sleep(1); break; } // a few hundred us late do not matter here
-            if (ms > 0.7 && !slept && timer) { LARGE_INTEGER due; due.QuadPart = -(LONGLONG)((ms - 0.6) * 10000); if (SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(timer, INFINITE); slept = true; } else YieldProcessor();
+            if (ms > SPUN + 0.1 && !slept && timer) { LARGE_INTEGER due; due.QuadPart = -(LONGLONG)((ms - SPUN) * 10000); if (SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(timer, INFINITE); slept = true; } else YieldProcessor();
         }
         if (t.QuadPart - next > f.QuadPart) next = (double)t.QuadPart;  // resumed after a long stall
         vblanks++; vblanks.notify_all(); SetEvent(vblank_event);
@@ -223,7 +230,15 @@ static void immediate() { if (aside_held) return; if (u32 b = flip_now.load(std:
 static void idle_tick() { rsx_tick(RSX_IDLE); immediate(); }
 static void user_signal(u32 v) { timeline("user signal", v); { std::lock_guard g(intr_lock); pending_user.push_back(v); } SetEvent(vblank_event); }
 // The queue waits for SPU jobs several times per frame, and the frame waits for the queue: with processors to spare it stays awake for a few milliseconds.
+#ifndef _WIN32
+void nap(u64 us);
+#endif
 static void queue_pause(u32& n, u64& since) {
+#ifndef _WIN32
+    // On Linux a short sleep ends within some 5 us of its time (nap, runtime.cpp), so after 5 us this thread sleeps 60 us at a time (Killzone 2: 20 us were 9,400 calls a second and 0.7 ms more a frame; 120 us gained nothing). Asking for its turn again and
+    // again (sched_yield) kept one of a Steam Deck's eight logical processors busy for 4 ms of every frame, while the jobs it waits for needed one. n goes on where the callers count as having waited long: 1000 (gcm_job_wait), then 8000 (a tick at each look).
+    if (n >= 256) { if (since == 0 || n == 256) since = gcm_time_ns() - 5000; if (n < 999) n = 999; else n = std::max(n, 8000u); return nap(60); }
+#endif
     static const u32 hold = [] { const char* e = getenv("KZ_SHORT_QUEUE"); return e ? (u32)atoi(e) : 1001u; }(); if (n > hold && cpu_short()) { n = std::max(n, 8000u); return nap_us(400); } // processors are short: whoever writes what this waits for may need this one
     static const bool spare = cpu_count() >= 12 && !gpu_shares_power(); if (n < 4000) { _mm_pause(); if (n == 1) since = gcm_time_ns(); return; }
     if (spare && gcm_time_ns() - since < 6000000) { for (int i = 0; i < 32; i++) _mm_pause(); return; }

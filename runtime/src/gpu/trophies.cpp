@@ -3,9 +3,13 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#ifdef _WIN32
 #include <d2d1.h>
 #include <dwrite.h>
 #include <wincodec.h>
+#else
+#include "canvas.h"
+#endif
 #include "trophies.h"
 #include "counter.h"
 #include "memory.h"
@@ -30,11 +34,14 @@
 
 namespace rsx {
 namespace {
+#ifdef _WIN32
 template <class T> struct Com { T* p = nullptr; ~Com() { if (p) p->Release(); } T** put() { return &p; } T* operator->() const { return p; } };
+#endif
 struct Picture { std::vector<u8> px; u32 w = 0, h = 0; };
 }
 static u32 lines() { return present_height.load(); }
 static float page_scale() { const float h = (float)lines(), s = picture_shape(); return std::min(h * s / 1280, h / 720); } // the menus stand on a 16:9 page in the middle of the picture
+#ifdef _WIN32
 static bool scaled(IWICImagingFactory* wic, const std::vector<u8>& png, u32 size, IWICBitmapSource** out) { // a PNG as size x size premultiplied BGRA
     if (png.empty() || !size) return false; Com<IWICStream> st; Com<IWICBitmapDecoder> dec; Com<IWICBitmapFrameDecode> fr; Com<IWICFormatConverter> conv; Com<IWICBitmapScaler> sc;
     if (FAILED(wic->CreateStream(st.put())) || FAILED(st->InitializeFromMemory((BYTE*)png.data(), (DWORD)png.size())) || FAILED(wic->CreateDecoderFromStream(st.p, nullptr, WICDecodeMetadataCacheOnLoad, dec.put())) || FAILED(dec->GetFrame(0, fr.put()))) return false;
@@ -42,9 +49,11 @@ static bool scaled(IWICImagingFactory* wic, const std::vector<u8>& png, u32 size
     Com<IWICBitmap> kept; if (FAILED(wic->CreateBitmapFromSource(sc.p, WICBitmapCacheOnLoad, kept.put()))) return false; *out = kept.p; kept.p = nullptr; return true; // decoded now, while the PNG is there
 }
 static IWICImagingFactory* new_wic() { CoInitializeEx(nullptr, COINIT_MULTITHREADED); IWICImagingFactory* w = nullptr; CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&w)); return w; }
+#endif
 
 // ---- the pop-up
 static std::mutex toast_lock; static std::condition_variable toast_cv; static Picture toast; static std::atomic<bool> toast_ready{ false };
+#ifdef _WIN32
 static bool paint_toast(const TrophyNotice& n, float u, Picture& out) {
     static IWICImagingFactory* const wic = new_wic(); static Com<ID2D1Factory> d2d; static Com<IDWriteFactory> dw;
     if (!d2d.p) { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2d.put()); DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), (IUnknown**)dw.put()); } if (!wic || !d2d.p || !dw.p) return false;
@@ -74,6 +83,22 @@ static bool paint_toast(const TrophyNotice& n, float u, Picture& out) {
     glow(name, left, 34 * u + std::max(0.f, (H - 40 * u - nm.height) / 2), WARM);
     if (FAILED(rt->EndDraw())) return false; out.w = w; out.h = h; out.px.resize((size_t)w * h * 4); WICRect r{ 0, 0, (INT)w, (INT)h }; return SUCCEEDED(bm->CopyPixels(&r, w * 4, (UINT)out.px.size(), out.px.data()));
 }
+#else
+static bool paint_toast(const TrophyNotice& n, float u, Picture& out) { // the same with canvas.h
+    const std::wstring what = text_wide(n.name.c_str()); const char* const grade = n.grade == 'P' ? "PLATINUM" : n.grade == 'G' ? "GOLD" : n.grade == 'S' ? "SILVER" : "BRONZE"; const u32 metal = n.grade == 'P' ? 0xB9CBDD : n.grade == 'G' ? 0xD9A93C : n.grade == 'S' ? 0xB8BDC2 : 0xB87443;
+    const std::wstring head = text_wide(tr("TROPHY EARNED")), kind = text_wide(tr(grade)); const float small = 15.5f * u, hw = text_measure(Face::condensed_bold, small, head).w, kw = text_measure(Face::condensed_bold, small, kind).w, want = text_measure(Face::condensed, 25 * u, what).w; // as wide as its name needs; a longer name takes a second line
+    const float left = 118 * u, inner = std::clamp(std::max(want + 2 * u, hw + kw + 60 * u), 266 * u, 506 * u), size = (want > 506 * u ? 21 : 25) * u; const auto rows = text_wrap(Face::condensed, size, what, inner, 2); const int w = (int)std::ceil(left + inner + 20 * u), h = (int)std::ceil(112 * u); Canvas c(w, h);
+    const float W = (float)w, H = (float)h, line = std::max(1.f, std::round(1.4f * u)); const u32 WARM = 0xFFF1D2, RED = 0xD8281A, DIM = 0xE8583C;
+    c.box(0, 0, W, H, 0x050202, 0.86f); for (int y = 0; y < h; y++) { const float t = (y + .5f) / H; auto mix = [&](int a, int b) { return (u32)std::lround(a + (b - a) * t); }; c.box(0, (float)y, W, y + 1.f, mix(0x7A, 0x2A) << 16 | mix(0x0E, 0x05) << 8 | mix(0x08, 0x04), .62f - .32f * t); }
+    for (float y : { 0.f, H - line }) c.box(0, y, W, y + line, RED); c.box(0, line, W, line * 3, 0xFF3A14, .16f); c.box(0, H - line * 3, W, H - line, 0xFF3A14, .16f); // the frame's red lines
+    const float bar = std::max(2.f, std::round(2.6f * u)), tick = std::round(7 * u); for (int k = 0; k < 2; k++) { const float x = k ? W - bar : 0; c.box(x, 0, x + bar, H, WARM); c.box(k ? W - tick : 0, 0, k ? W : tick, bar, WARM); c.box(k ? W - tick : 0, H - bar, k ? W : tick, H, WARM); } // brackets, as round the row that is chosen
+    const int is = (int)std::lround(84 * u), ix = (int)std::round(16 * u), iy = (int)std::round(14 * u); c.box(ix - line, iy - line, ix + is + line, iy + is + line, RED, 0.9f); c.box((float)ix, (float)iy, (float)(ix + is), (float)(iy + is), 0x000000); c.picture(n.png, ix, iy, is);
+    c.text(Face::condensed_bold, small, left, 10 * u, head, DIM); const float kx = W - 20 * u - kw; c.text(Face::condensed_bold, small, kx, 10 * u, kind, WARM); c.box(kx - 17 * u, 14 * u, kx - 7 * u, 24 * u, metal);
+    const float lh = size * 1.18f; float y = 34 * u + std::max(0.f, (H - 40 * u - lh * rows.size()) / 2) - (text_measure(Face::condensed, size, what).h - lh) / 2;
+    for (auto& l : rows) { for (float r : { 1.6f, 3.4f }) for (int k = 0; k < 8; k++) c.text(Face::condensed, size, left + r * u * std::cos(k * .7854f), y + r * u * std::sin(k * .7854f), l, 0xFF3A14, .075f); c.text(Face::condensed, size, left, y, l, WARM); y += lh; }
+    out.w = (u32)w; out.h = (u32)h; out.px = std::move(c.px); return true;
+}
+#endif
 static void toast_painter() { // asleep until a trophy is completed
     SetThreadDescription(GetCurrentThread(), L"trophy pop-ups"); SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     for (;;) {
@@ -88,12 +113,18 @@ static constexpr int ACROSS = 10; static std::mutex sheet_lock; static std::cond
 static std::atomic<u32> wake{ 0 };
 static void sheet_painter() {
     SetThreadDescription(GetCurrentThread(), L"trophy icons"); SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#ifdef _WIN32
     IWICImagingFactory* const wic = new_wic(); if (!wic) return;
+#endif
     u32 have = 0; std::vector<bool> done; for (u32 seen = 0;; wake.wait(seen)) {
         seen = wake.load(); const u32 size = sheet_want; const int n = trophy_count(); std::vector<bool> now(n); for (int i = 0; i < n; i++) now[i] = trophy_complete(i); if (!size || !n || (size == have && now == done)) continue;
         Picture p; p.w = size * ACROSS; p.h = size * ((n + ACROSS - 1) / ACROSS); p.px.assign((size_t)p.w * p.h * 4, 0); std::vector<u8> one((size_t)size * size * 4);
         for (int i = 0; i < n; i++) {
+#ifdef _WIN32
             Com<IWICBitmapSource> pic; WICRect r{ 0, 0, (INT)size, (INT)size }; if (!scaled(wic, trophy_icon(i), size, pic.put()) || FAILED(pic->CopyPixels(&r, size * 4, (UINT)one.size(), one.data()))) continue;
+#else
+            if (!png_scaled(trophy_icon(i), (int)size, one)) continue;
+#endif
             if (!now[i]) for (size_t k = 0; k < one.size(); k += 4) { const u8 g = (u8)((one[k] * 29 + one[k + 1] * 150 + one[k + 2] * 77) / 256 * 45 / 100); one[k] = one[k + 1] = one[k + 2] = g; }
             for (u32 y = 0; y < size; y++) memcpy(&p.px[(((size_t)(i / ACROSS) * size + y) * p.w + (size_t)(i % ACROSS) * size) * 4], &one[(size_t)y * size * 4], (size_t)size * 4);
         }

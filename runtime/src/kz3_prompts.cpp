@@ -19,7 +19,10 @@
 #include <vector>
 
 #if KZ_GAME == 3
-bool pad_xbox_prompts(); // input.cpp: an Xbox controller was used last
+bool pad_xbox_prompts(), pad_deck_prompts(); // input.cpp: an Xbox controller, or a Steam Deck's own controls, was used last; the latter
+// The Deck's names for the shoulder buttons and sticks, and grey letters: its buttons have no colours.
+static const char* pad_name(const char* t) { if (!pad_deck_prompts()) return t; static const char* const other[][2] = { { "LB", "L1" }, { "RB", "R1" }, { "LT", "L2" }, { "RT", "R2" }, { "LS", "L3" }, { "RS", "R3" } }; for (auto& o : other) if (!strcmp(t, o[0])) return o[1]; return t; }
+static u32 pad_color(u32 c) { return pad_deck_prompts() ? 0xDCDCDC : c; }
 #define HOOK(a) PPU_FUNC(orig_##a); PPU_FUNC(sub_##a)
 static bool mem_ok(u32 a) { return a >= 0x10000 && a < 0xE0000000 && !(a & 3); }
 template <class... A> static u32 guest(PPUContext& ctx, u8* base, PPUFunc* f, A... a) { PPUContext c = ctx; c.r[1] -= 0x200; int i = 3; ((c.r[i++] = a), ...); f(c, base); return (u32)c.r[3]; } // a call out of the engine's own flow
@@ -61,11 +64,11 @@ struct PadPicture { int pad; const char* t; u32 color; };
 static const PadPicture xbox_picture[PB_COUNT] = { { 1, "Y", 0xF0CB5A }, { 1, "B", 0xF77F7F }, { 1, "A", 0x7CCB6A }, { 1, "X", 0x86A9EE }, { 3, "LT", 0xFFFFFF }, { 3, "RT", 0xFFFFFF }, { 2, "LB", 0xFFFFFF }, { 2, "RB", 0xFFFFFF }, { 5, "MENU", 0xFFFFFF }, { 5, "VIEW", 0xFFFFFF }, { 2, "LS", 0xFFFFFF }, { 2, "RS", 0xFFFFFF }, { 14, "", 0xFFFFFF }, { 15, "", 0xFFFFFF }, { 16, "", 0xFFFFFF }, { 17, "", 0xFFFFFF } };
 static void grenade_tab(std::vector<rsx::KeyCap>& caps) { // CUSTOM CONTROLS: the tab on the grenades in the HUD shows one of the four shoulder buttons, in two sizes; all of them get the button that throws now
     const int b = pad_button(9); const bool x = pad_xbox_prompts(); using T = PadPicture; const T* const xbox = xbox_picture;
-    static const T ps[12] = { { 10, "", 0x58C9A8 }, { 11, "", 0xE8626C }, { 12, "", 0x86AEEA }, { 13, "", 0xDC92C6 }, { 3, "L2", 0xFFFFFF }, { 3, "R2", 0xFFFFFF }, { 2, "L1", 0xFFFFFF }, { 2, "R1", 0xFFFFFF }, { 5, "START", 0xFFFFFF }, { 5, "SELECT", 0xFFFFFF }, { 2, "L3", 0xFFFFFF }, { 2, "R3", 0xFFFFFF } }; const T t = b < 0 ? T{ 2, "-", 0xFFFFFF } : x || b >= 12 ? xbox[b] : ps[b];
+    static const T ps[12] = { { 10, "", 0x58C9A8 }, { 11, "", 0xE8626C }, { 12, "", 0x86AEEA }, { 13, "", 0xDC92C6 }, { 3, "L2", 0xFFFFFF }, { 3, "R2", 0xFFFFFF }, { 2, "L1", 0xFFFFFF }, { 2, "R1", 0xFFFFFF }, { 5, "START", 0xFFFFFF }, { 5, "SELECT", 0xFFFFFF }, { 2, "L3", 0xFFFFFF }, { 2, "R3", 0xFFFFFF } }; T t = b < 0 ? T{ 2, "-", 0xFFFFFF } : x || b >= 12 ? xbox[b] : ps[b]; if (x) t.t = pad_name(t.t), t.color = pad_color(t.color);
     for (auto [y, w] : { std::pair{ 259, 53 }, { 286, 53 }, { 313, 63 }, { 340, 63 }, { 367, 53 }, { 394, 53 }, { 421, 63 }, { 448, 63 } }) { rsx::KeyCap c; c.over = true; c.x = 949; c.y = y; c.w = w; c.h = 26; c.pad = t.pad; c.text = t.t; c.color = t.color; caps.push_back(c); }
 }
 static void xbox_caps(std::vector<rsx::KeyCap>& caps) { // K2XPC's (kbm.cpp): the places of the game's pictures on its 1024x512 sheet
-    auto add = [&](int x, int y, int w, int h, int pad, const char* text, u32 color = 0xFFFFFF, bool dim = false) { rsx::KeyCap c; c.over = true; c.x = x; c.y = y; c.w = w; c.h = h; c.pad = pad; c.text = text; c.color = color; c.dim = dim; caps.push_back(c); };
+    auto add = [&](int x, int y, int w, int h, int pad, const char* text, u32 color = 0xFFFFFF, bool dim = false) { rsx::KeyCap c; c.over = true; c.x = x; c.y = y; c.w = w; c.h = h; c.pad = pad; c.text = pad_name(text); c.color = pad == 1 ? pad_color(color) : color; c.dim = dim; caps.push_back(c); };
     add(76, 248, 38, 38, 1, "Y", 0xF0CB5A); add(114, 248, 38, 38, 1, "B", 0xF77F7F); add(38, 248, 38, 38, 1, "A", 0x7CCB6A); add(0, 248, 38, 38, 1, "X", 0x86A9EE); // triangle, circle, cross, square
     add(513, 211, 50, 24, 2, "LB"); add(513, 239, 50, 24, 2, "LB", 0xFFFFFF, true); add(513, 269, 50, 24, 2, "RB"); add(513, 297, 50, 24, 2, "RB", 0xFFFFFF, true); add(515, 323, 58, 30, 2, "RB"); // L1, R1 and greyed, a large R1
     add(513, 353, 51, 28, 3, "LT"); add(513, 382, 51, 28, 3, "RT");                                                      // L2, R2
@@ -79,12 +82,12 @@ static void xbox_caps(std::vector<rsx::KeyCap>& caps) { // K2XPC's (kbm.cpp): th
 static std::mutex caps_lock; static u32 cap_table, caps_version, caps_sheet; static std::map<int, int> cap_of; static int caps_mode = -1, caps_lang = -1; static u32 caps_made; static bool caps_ok; // key -> index in the table: per cap, 48 bytes of guest memory {four corners u v, width, height}
 static void sheet_caps(u32 ea, int mode) { // caps_lock held
     const bool both = pads_differ() != 0; if (both) mode += 16;
-    static u32 pad_version; static bool pad_was; if (pad_version != pad_map_version() || pad_was != pad_custom()) { pad_version = pad_map_version(); pad_was = pad_custom(); caps_mode = -1; }
+    static u32 pad_version; static bool pad_was, deck_was; if (pad_version != pad_map_version() || pad_was != pad_custom() || deck_was != pad_deck_prompts()) { pad_version = pad_map_version(); pad_was = pad_custom(); deck_was = pad_deck_prompts(); caps_mode = -1; }
     if ((caps_version == bindings_version && caps_sheet == ea && caps_mode == mode && caps_lang == text_lang())) return; caps_lang = text_lang(); caps_version = bindings_version; caps_sheet = ea; caps_mode = mode; caps_made++; cap_of.clear();
     std::vector<rsx::KeyCap> caps; auto add = [&](int k) { if (!k || cap_of.count(k)) return; cap_of[k] = (int)caps.size(); rsx::KeyCap c;
         if (k == CAP_LOOK) c.mouse = 6; else if (k == CAP_WHEEL) c.mouse = 9; else if (k == CAP_CCW) c.mouse = 7; else if (k == CAP_CW) c.mouse = 8; else if (k >= KEY_MOUSE1 && k <= KEY_MOUSE3) c.mouse = k - KEY_MOUSE1 + 1; else if (k == KEY_WHEEL_UP) c.mouse = 4; else if (k == KEY_WHEEL_DOWN) c.mouse = 5;
         else if (k == CAP_MOVE) { for (int a : { A_FORWARD, A_LEFT, A_BACK, A_RIGHT }) c.text += kbm_key_name(bound[a]) + (a == A_RIGHT ? "" : " "); } else c.text = kbm_key_name(k); caps.push_back(c); };
-    auto add_pad = [&](int code, int pad, const char* t, u32 color, int w, int h) { cap_of[CAP_PAD - code] = (int)caps.size(); rsx::KeyCap c; c.pad = pad; c.text = t; c.color = color; c.w = w; c.h = h; caps.push_back(c); };
+    auto add_pad = [&](int code, int pad, const char* t, u32 color, int w, int h) { cap_of[CAP_PAD - code] = (int)caps.size(); rsx::KeyCap c; c.pad = pad; c.text = pad_name(t); c.color = pad == 1 ? pad_color(color) : color; c.w = w; c.h = h; caps.push_back(c); };
     for (int k : { CAP_MOVE, CAP_LOOK, CAP_WHEEL, CAP_CW, CAP_CCW }) add(k); for (auto& b : bound) add(b); add(KEY_MOUSE1); add(0x1C);
     if (both) { for (int b = 0; b < PB_COUNT; b++) { const auto& p = xbox_picture[b]; if (b == PB_L3 || b == PB_R3) add_pad(b, 4, p.t, p.color, 41, 40); else if (p.pad == 1) add_pad(b, 1, p.t, p.color, 38, 38); else if (p.pad == 2) add_pad(b, 2, p.t, p.color, 50, 24); else if (p.pad >= 14) add_pad(b, p.pad, "", p.color, 32, 38); else add_pad(b, p.pad, p.t, p.color, 51, 28); } // the sizes of the game's own
         add_pad(PB_COUNT, 4, "L", 0xFFFFFF, 41, 27); add_pad(PB_COUNT + 1, 4, "R", 0xFFFFFF, 41, 27); mode -= 16; }
@@ -100,7 +103,7 @@ static void sheet_caps(u32 ea, int mode) { // caps_lock held
 }
 void kz3_prompts_poll() { // the window's timer, and every lookup
     const int m = prompt_mode(); if (const u32 ea = the_sheet; ea) { std::lock_guard g(caps_lock); sheet_caps(ea, sheet_mode()); }
-    static std::atomic<int> shown{ -1 }; if (shown.exchange(m) != m) { rsx::icon_caps_show(true); kz_log("prompts: %s", m == 1 ? "keyboard and mouse" : m == 2 ? "Xbox buttons" : "the game's PlayStation buttons"); }
+    static std::atomic<int> shown{ -1 }; if (shown.exchange(m) != m) { rsx::icon_caps_show(true); kz_log("prompts: %s", m == 1 ? "keyboard and mouse" : m == 2 ? pad_deck_prompts() ? "the Steam Deck's buttons" : "Xbox buttons" : "the game's PlayStation buttons"); }
 }
 static void sheet_known(u32 sheet) { sheet_seen(sheet); if (const u32 ea = sheet_texture(sheet); ea && the_sheet.exchange(ea) != ea) kz_log("prompts: the button sheet is at %08X", ea); kz3_prompts_poll(); }
 static bool cap_answer(PPUContext& ctx, u32 sheet, int key, u32 pu, u32 ps) { // true: answered with a key cap
@@ -242,6 +245,6 @@ HOOK(0012F468) { // (text being laid out, attributes): 1 when it was taken
     if (name == "ok") name = cross ? "circle" : "cross"; else if (name == "cancel") name = cross ? "cross" : "circle";
     static const std::map<std::string, const char*> xbox = { { "triangle", "Y" }, { "circle", "B" }, { "cross", "A" }, { "square", "X" }, { "L1", "LB" }, { "R1", "RB" }, { "L2", "LT" }, { "R2", "RT" }, { "L3", "LS" }, { "R3", "RS" }, { "start", "MENU" }, { "select", "VIEW" } };
     const auto k = mode == 2 ? xbox.find(name) : xbox.end(); if (k == xbox.end()) { if (!name.empty()) if (static std::set<std::string> said; said.insert(name).second) kz_log("prompts: menu button \"%s\" keeps the game's picture", name.c_str()); orig_0012F468(ctx, base); return; }
-    for (wchar_t c : L"[" + text_wide(k->second) + L"]") guest(ctx, base, sub_001C56F8, text, (u32)c); ctx.r[3] = 1;
+    for (wchar_t c : L"[" + text_wide(pad_name(k->second)) + L"]") guest(ctx, base, sub_001C56F8, text, (u32)c); ctx.r[3] = 1;
 }
 #endif

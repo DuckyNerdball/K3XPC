@@ -3,6 +3,14 @@
 // Like the FPS counter they are laid over the window's picture: not part of the frame or of F9 pictures.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#ifndef _WIN32
+#include "../runtime.h"
+#include "counter.h"
+#include "pipeline.h"
+#include <cstdlib>
+#include <cstring>
+namespace rsx { void wip_present(Present&) { static const bool said = [] { const char* e = getenv("KZ_WIP"); if (e && !strcmp(e, "1")) kz_log("KZ_WIP is for Windows"); return true; }(); (void)said; } }
+#else
 #include <windows.h>
 #include <d2d1.h>
 #include <wincodec.h>
@@ -104,3 +112,4 @@ void wip_present(Present& p) {
     }
 }
 }
+#endif

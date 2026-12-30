@@ -19,7 +19,7 @@
 
 enum : u32 { E_ALREADY = 0x80310701, E_NOTINIT = 0x80310703, E_PARAM = 0x80310704, E_FULL = 0x80310705, E_RUNNING = 0x80310706, E_NOTOPEN = 0x80310707, E_NOTRUN = 0x80310708, E_QUEUE = 0x8031070D, E_TAG = 0x8031070F };
 static constexpr int PORTS = 8, HISTORY = 256;
-struct Port { bool open = false, run = false; u32 ch = 0, blocks = 0, data = 0, index = 0, room = 0; u64 tick = 0; float level = 1, now = 1; u64 stamp[HISTORY]; double power[BUS]; u64 had[32] = {}; u32 late = 0, late_run = 0, late_longest = 0; bool short_wait = false; SoundGap gap; };
+namespace { struct Port { bool open = false, run = false; u32 ch = 0, blocks = 0, data = 0, index = 0, room = 0; u64 tick = 0; float level = 1, now = 1; u64 stamp[HISTORY]; double power[BUS]; u64 had[32] = {}; u32 late = 0, late_run = 0, late_longest = 0; bool short_wait = false; SoundGap gap; }; } // spurs.h has another Port (linux/tools/same_names.py)
 static std::mutex lock; static Port ports[PORTS]; static std::vector<u64> queues; static bool on = false;
 static u32 cfg_ch, cfg_enc, cfg_mix; static int offered;                // offered: channels last reported to the game
 

@@ -4,7 +4,7 @@
 // RX 580 reads high + middle - low for the high byte wherever the depth is nearly flat and the image therefore stays packed: it unpacks the colours as if alpha were where the view puts it. Fog, light beams
 // and haze then hide behind a depth that is not there. In its own order the same image is read rightly, so on such a card the copy is written in the order the programs want (vk.depth_ordered,
 // surface_ordered). Chips of that generation get it without asking; every other AMD card with the maker's driver is tried when the game starts.
-// Cards with a D24S8 format (NVIDIA) mostly read the depth image itself (TK_DEPTH) and never make this copy; AMD has none, there it is every read of the depth.
+// Cards with a D24S8 format (NVIDIA) mostly read the depth image itself (TK_DEPTH) and never make this copy, and so does Mesa on AMD (vk.depth_direct); with AMD's own driver it is every read of the depth.
 // KZ_DEPTH_ORDER=1 or 0 decides by hand; KZ_DEPTH_TEST=1 tries any card, 0 leaves test and list out; KZ_DEPTH_FAULT=3 imitates the fault (the numbers are K2XPC's; its other faults are of two-sample surfaces,
 // which Killzone 3 does not have). To try it on NVIDIA: KZ_D32=1 as well.
 #include "memory.h"

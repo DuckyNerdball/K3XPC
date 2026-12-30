@@ -47,9 +47,13 @@ static LONG CALLBACK spu_fault(EXCEPTION_POINTERS* e) {
     if (r.ExceptionCode == EXCEPTION_ACCESS_VIOLATION) {
         u64 a = r.ExceptionInformation[1] - (u64)g_mem; const char* k = r.ExceptionInformation[0] ? "write" : "read";
         if (a < (1ull << 32) + 0x10000) spu_die(*tl_spu, "DMA %s of unmapped guest address %08llX", k, a);
+#ifndef _WIN32
+        std::string at; winlite_calls(at, e->ContextRecord); spu_die(*tl_spu, "host access violation (%s) at%s, address %llX, local store %p", k, at.c_str(), (unsigned long long)r.ExceptionInformation[1], tl_spu->ls);
+#else
         HMODULE m = nullptr; char mn[MAX_PATH] = "?"; GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)r.ExceptionAddress, &m); if (m) GetModuleFileNameA(m, mn, MAX_PATH);
         const char* mb = strrchr(mn, '\\'); // where in the host code, for llvm-symbolizer
         spu_die(*tl_spu, "host access violation (%s) at %p (%s+%llX), address %llX, local store %p", k, r.ExceptionAddress, mb ? mb + 1 : mn, (u64)((u8*)r.ExceptionAddress - (u8*)m), r.ExceptionInformation[1], tl_spu->ls);
+#endif
     }
     if (r.ExceptionCode == EXCEPTION_STACK_OVERFLOW) { kz_log_flush(); fputs("FATAL: host stack overflow on an SPU thread\n", stderr); TerminateProcess(GetCurrentProcess(), 3); }
     return EXCEPTION_CONTINUE_SEARCH;
@@ -57,15 +61,28 @@ static LONG CALLBACK spu_fault(EXCEPTION_POINTERS* e) {
 
 // ---- life cycle
 static void wake_line(std::atomic<u32>& w) { WakeByAddressAll(&w); }
+#ifndef _WIN32
+extern "C" void* kz_block_copy(void* to, const void* from, size_t n);
+u8* large_page(size_t n); // huge_text.cpp
+static std::mutex stores_lock; static std::vector<u8*> stores; static const bool ls_alone = getenv("KZ_LS_ALONE") != nullptr; // KZ_LS_ALONE=1: each between unmapped pages, as on Windows
+static u8* local_store() { std::lock_guard g(stores_lock); if (stores.empty()) if (u8* const page = large_page(2 << 20)) for (int i = 7; i >= 0; i--) stores.push_back(page + kSpuLsSize * (size_t)i); if (stores.empty()) return nullptr; u8* const l = stores.back(); stores.pop_back(); return l; } // eight of them in one large page: one entry in the processor's page table cache, and none of its other addresses compete for the same place in the second cache
+#endif
 SpuThread* spu_new(const char* name) {
     static std::once_flag once; std::call_once(once, [] { AddVectoredExceptionHandler(1, spu_fault); });
     auto* t = new SpuThread; t->name = name;
+#ifndef _WIN32
+    if (!ls_alone) { t->ls = local_store(); if (!t->ls) kz_fatal(nullptr, "cannot allocate SPU local store"); memset(t->ls, 0, kSpuLsSize); spu_reset(*t); return t; }
+#endif
     // Unmapped pages on both sides turn a stray host access into a fault.
     u8* p = (u8*)VirtualAlloc(nullptr, kSpuLsSize + 0x20000, MEM_RESERVE, PAGE_READWRITE);
     if (!p || !VirtualAlloc(p + 0x10000, kSpuLsSize, MEM_COMMIT, PAGE_READWRITE)) kz_fatal(nullptr, "cannot allocate SPU local store (error %lu)", GetLastError());
     t->ls = p + 0x10000; spu_reset(*t); return t;
 }
-void spu_delete(SpuThread* t) { VirtualFree(t->ls - 0x10000, 0, MEM_RELEASE); delete t; }
+void spu_delete(SpuThread* t) {
+#ifndef _WIN32
+    if (!ls_alone) { { std::lock_guard g(stores_lock); stores.push_back(t->ls); } delete t; return; }
+#endif
+    VirtualFree(t->ls - 0x10000, 0, MEM_RELEASE); delete t; }
 // Lines that SPUs sleep on. A DMA transfer into one wakes the sleeper; without this only conditional stores would.
 alignas(64) static std::atomic<u32> sleep_on[16];
 void spu_reset(SpuThread& t) {
@@ -203,7 +220,11 @@ static void transfer(SpuThread& t, bool put, u32 lsa, u32 ea, u32 size) {
     case 16: _mm_store_si128((__m128i*)d, _mm_load_si128((const __m128i*)s)); return;
     }
     if (u32 room = kSpuLsSize - lsa; size > room) { transfer(t, put, lsa, ea, room); transfer(t, put, 0, ea + room, size - room); return; }
+#ifdef _WIN32
     if (size == 128) copy128(d, s); else memcpy(d, s, size);
+#else
+    if (size == 128) copy128(d, s); else if (size > 1024) kz_block_copy(d, s, size); else memcpy(d, s, size); // block_copy.cpp
+#endif
     if (put) lines_written(ea, size);
 }
 static void set_pending(SpuThread& t) { t.c.int_pending = (t.ev_status & t.ev_mask) != 0; }

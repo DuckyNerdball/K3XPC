@@ -9,6 +9,10 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#ifndef _WIN32
+#include "canvas.h"
+#include <algorithm>
+#endif
 #include <atomic>
 #include <cstring>
 #include <string>
@@ -20,6 +24,7 @@ Image* shown_image = nullptr; VkRect2D shown_rect{}; // the frame last sent to t
 static std::atomic<int> wanted{ 0 }; static std::atomic<bool> keys{ false }; static std::atomic<float> progress{ 0 }; // wanted: 1 the menu, 2 LOADING
 static Image* screen = nullptr; static u64 last_ns = 0;
 
+#ifdef _WIN32
 static std::vector<u8> compose(u32& w, u32& h, int state = 1, float done = 0) { // BGRA, top row first; state 2: LOADING, its bar at done
     const VkRect2D r = shown_rect; const u32 sw = r.extent.width, sh = r.extent.height; h = std::min(sh ? sh : 720u, 1080u); w = sh ? (u32)((u64)sw * h / sh) : 1280;
     std::vector<u8> out((size_t)w * h * 4, 0);
@@ -53,6 +58,25 @@ static std::vector<u8> compose(u32& w, u32& h, int state = 1, float done = 0) { 
     if (const char* e = getenv("KZ_PAUSE_OUT")) if (FILE* f = fopen((std::string(e) + (state == 2 ? "_loading" : "_paused")).c_str(), "wb")) { fwrite(&w, 4, 1, f); fwrite(&h, 4, 1, f); fwrite(out.data(), 1, out.size(), f); fclose(f); } // tests
     SelectObject(dc, old); DeleteObject(bm); DeleteDC(dc); return out;
 }
+#else
+static std::vector<u8> compose(u32& w, u32& h, int state = 1, float done = 0) { // the same picture with canvas.h
+    const VkRect2D r = shown_rect; const u32 sw = r.extent.width, sh = r.extent.height; h = std::min(sh ? sh : 720u, 1080u); w = sh ? (u32)((u64)sw * h / sh) : 1280; Canvas c((int)w, (int)h);
+    if (state == 1 && shown_image && (shown_image->fmt == VK_FORMAT_B8G8R8A8_UNORM || shown_image->fmt == VK_FORMAT_B8G8R8A8_SRGB)) { // the frame, scaled down and darkened
+        std::vector<u8> px = image_read(shown_image, 4); const u32 iw = shown_image->w; for (u32 y = 0; y < h; y++) for (u32 x = 0; x < w; x++) { const u8* s = &px[((size_t)(y * sh / h) * iw + x * sw / w) * 4]; u8* d = &c.px[((size_t)y * w + x) * 4]; for (int k = 0; k < 3; k++) d[k] = (u8)(s[k] * 3 / 10); } }
+    const int u = (int)h / 72, mid = (int)h / 2; const float W = (float)w, x0 = (float)((int)w / 2 - 14 * u), x1 = (float)((int)w / 2 + 14 * u), y0 = (float)(mid - u / 2), y1 = (float)(mid + 3 * u); // one unit is 10 lines of a 720-line picture
+    auto text = [&](const std::wstring& t, int y, int px, bool bold, u32 rgb) { const Face f = bold ? Face::bold : Face::regular; c.text(f, (float)px, (W - text_measure(f, (float)px, t).w) / 2, (float)y, t, rgb); };
+    auto say = [](const char* t) { return text_wide(tr(t)); }; const std::wstring back = keys ? L"[ESC] " : pad_xbox_prompts() ? L"[MENU] " : L"[START] "; const u32 BAND = 0x0E0E0E, BAR = 0x464642, RED = 0xAA1814, GREY = 0xAAAAA5;
+    c.box(0, (float)(mid - 9 * u), W, (float)(mid + 9 * u), BAND); c.box(0, (float)(mid - 9 * u), W, (float)(mid - 9 * u + u / 3 + 1), RED);
+    if (state == 2) { // the game is not ready to skip: a bar fills until it is
+        text(say("LOADING"), mid - 7 * u, 4 * u, true, 0xE1E1DC); c.box(x0, y0, x1, y1, 0x222220); c.box(x0, y0, x0 + (x1 - x0) * std::min(std::max(done, 0.f), 1.f), y1, RED); text(say("SKIP"), mid, 2 * u + u / 2, true, 0x969692); text(back + say("BACK TO THE FILM"), mid + 5 * u, 2 * u - u / 4, false, GREY);
+    } else {
+        text(say("PAUSED"), mid - 7 * u, 4 * u, true, 0xE1E1DC); c.box(x0, y0, x1, y1, BAR); c.box(x0, y0, x0 + u / 2, y1, RED); text(say("SKIP"), mid, 2 * u + u / 2, true, 0xFFFFFF);
+        text(std::wstring(keys ? L"[ENTER] " : pad_xbox_prompts() ? L"[A] " : L"[X] ") + say("SKIP") + L"      " + back + say("RESUME"), mid + 5 * u, 2 * u - u / 4, false, GREY);
+    }
+    for (size_t i = 3; i < c.px.size(); i += 4) c.px[i] = 255; if (const char* e = getenv("KZ_PAUSE_OUT")) if (FILE* f = fopen((std::string(e) + (state == 2 ? "_loading" : "_paused")).c_str(), "wb")) { fwrite(&w, 4, 1, f); fwrite(&h, 4, 1, f); fwrite(c.px.data(), 1, c.px.size(), f); fclose(f); } // tests
+    return std::move(c.px);
+}
+#endif
 // LOADING (state 2): the game runs on, so its frames come as always; each is replaced here, in the flip itself (backend_flip), by the menu,
 // as the idle tick must not end the passes of a running game. The picture is made again as the bar moves (every half second).
 static Image* loading = nullptr; static int loading_step = -1;

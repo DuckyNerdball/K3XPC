@@ -7,5 +7,9 @@ void display_window(void* window); // the game window (vk.cpp); the monitor it i
 void display_size(int& w, int& h); // that monitor's mode in pixels, looked up once a second; 0 while unknown. Any thread
 double display_hz();                // the refresh of that monitor's mode (the highest for a variable refresh); 0 while unknown. Any thread
 double display_follow(bool* sync);  // the same, after looking which monitor the window is on now; sync: its blanks can be followed (a fixed refresh). The vertical blank thread only
+#ifndef _WIN32
+bool display_next(double last, double blanks, double frames, double& next, bool& one); // when the engine's next blank is due (seconds, as gcm_time_ns), `blanks` a second, on a whole number of the screen's refreshes; one: a blank a frame, though the engine would count two. false: the timer's own time. The vertical blank thread only
+void display_frame_done(double t);                                                     // the GPU finished a frame for the screen at that time. Any thread
+#endif
 bool display_dead(int what);        // tests
 bool display_wait();                // waits for that monitor's next refresh; false when the system cannot tell it. The vertical blank thread only

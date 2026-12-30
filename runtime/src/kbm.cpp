@@ -52,11 +52,18 @@ static int key_from(const std::string& s) {
     if (s == "none") return 0; for (auto& n : key_names) if (s == n.id) return n.key; if (s.size() == 1) for (int i = 2; i < (int)sizeof us_keys - 1; i++) if (us_keys[i] == s[0]) return i;
     if (s.size() == 6 && !s.compare(0, 3, "key")) { int k = (int)strtol(s.c_str() + 3, nullptr, 16); if (k > 0 && k < KEY_COUNT) return k; } return -1;
 }
+#ifndef _WIN32
+static char letter_of(int k); // kbm_window.inc: what the player's layout has there
+#endif
 std::string kbm_key_name(int k) {
     if (!k) return "-"; for (auto& n : key_names) if (n.key == k) { // those a keyboard shows as a word or a sign are named in the game's language
         if (k >= KEY_MOUSE1 && k <= KEY_MOUSE5) return std::string(tr("MOUSE")) + " " + std::to_string(k - KEY_MOUSE1 + 1);
         return k == 0x39 || k == 0x148 || k == 0x14B || k == 0x14D || k == 0x150 || k == KEY_WHEEL_UP || k == KEY_WHEEL_DOWN ? tr(n.shown) : n.shown; }
+#ifdef _WIN32
     if (k < 0x100) { UINT c = MapVirtualKeyW(MapVirtualKeyW(k, MAPVK_VSC_TO_VK), MAPVK_VK_TO_CHAR) & 0x7FFF; if (c > 32 && c < 127) return std::string(1, (char)c); if (c >= 0xA1 && c < 0x250) { char b[3] = { (char)(0xC0 | c >> 6), (char)(0x80 | (c & 63)) }; return b; } /* the umlauts and accents of other layouts */ if (k < (int)sizeof us_keys - 1 && us_keys[k]) return std::string(1, (char)toupper(us_keys[k])); }
+#else
+    if (k < 0x100) if (const char c = letter_of(k)) return std::string(1, c); if (k < (int)sizeof us_keys - 1 && us_keys[k]) return std::string(1, (char)toupper(us_keys[k]));
+#endif
     char b[16]; snprintf(b, 16, "KEY %02X", k); return b;
 }
 
@@ -78,8 +85,10 @@ void mouse_at(u64 ns, double& x, double& y) {
     for (u32 k = 1; k <= 1023 && k <= trail_n; k++) { const auto& p = trail[(trail_n - k) & 1023]; if (p.t > ns) { x = (double)p.x; y = (double)p.y; if (k == trail_n) return; continue; }
         const auto& q = trail[(trail_n - k + 1) & 1023]; const double part = q.t - p.t < 25000000 ? (double)(ns - p.t) / (double)(q.t - p.t) : 0; x = p.x + (q.x - p.x) * part; y = p.y + (q.y - p.y) * part; return; }
 }
-static void mouse_event(int dx, int dy) { if (!dx && !dy) return; if (static const bool lat = getenv("KZ_LATENCY") != nullptr; lat) { static u64 last; LARGE_INTEGER q; QueryPerformanceCounter(&q); if ((u64)q.QuadPart - last > 3000000) kz_log("lat input %lld", q.QuadPart); last = q.QuadPart; } /* the first movement after 0.3 s still */ if (static const bool log = getenv("KZ_RAW_TEST") != nullptr; log) kz_log("raw: mouse %d %d", dx, dy); { std::lock_guard g(trail_lock); moved_x += dx; moved_y += dy; const u64 t = gcm_time_ns(); if (trail_n) if (const double d = (double)(t - trail[(trail_n - 1) & 1023].t); d < 12000000) trail_step += (d - trail_step) / 64; trail[trail_n++ & 1023] = { t, moved_x, moved_y }; } const u64 t_now = now_ms();
+bool kz3_mouse_for_view(); // kz3_input.cpp: does the game have the controller, and no menu
+static void mouse_event(int dx, int dy) { if (!dx && !dy) return; if (static const bool lat = getenv("KZ_LATENCY") != nullptr; lat) { static u64 last; LARGE_INTEGER q; QueryPerformanceCounter(&q); if ((u64)q.QuadPart - last > 3000000) kz_log("lat input %lld", q.QuadPart); last = q.QuadPart; } /* the first movement after 0.3 s still */ if (static const bool log = getenv("KZ_RAW_TEST") != nullptr; log) kz_log("raw: mouse %d %d", dx, dy); const bool view = KZ_GAME != 3 || kz3_mouse_for_view(); if (view) { std::lock_guard g(trail_lock); moved_x += dx; moved_y += dy; const u64 t = gcm_time_ns(); if (trail_n) if (const double d = (double)(t - trail[(trail_n - 1) & 1023].t); d < 12000000) trail_step += (d - trail_step) / 64; trail[trail_n++ & 1023] = { t, moved_x, moved_y }; } const u64 t_now = now_ms();
     if (kbm_time >= pad_time) kbm_time = t_now; else { static u64 began; static int far_; if (t_now - began > 300) { began = t_now; far_ = 0; } if ((far_ += abs(dx) + abs(dy)) > 40) kbm_time = t_now; } // while a controller is in use, a table that shakes is not a hand on the mouse
+    if (!view) return; // the hand is on a menu's pointer: the view must not make up for it afterwards (issue 43). No tick runs while the game is paused, so the first one after it got all of it at once
     static Turning t; const auto [round, straight] = t.add(dx, dy, t_now); circled += (s64)std::lround(round * 1000); sided += (s64)straight; }
 bool kbm_active() { return kbm_time >= pad_time; }
 void kbm_pad_used() { pad_time = now_ms(); }
@@ -145,17 +154,23 @@ std::string kbm_slider_value(int s) { char b[16]; snprintf(b, 16, slides[s].step
 
 void kz3_prompts_poll(); static void prompts_poll() { kz3_prompts_poll(); } // kz3_prompts.cpp
 // ---- window
-namespace rsx { void pointer_picture(const u32* px, u32 size, float hot); extern bool (*kz_window_message)(void* window, unsigned message, u64 w, s64 l, s64* result); } // gpu/vk.cpp
-static bool captured; static HCURSOR own_cursor;
-static HCURSOR make_cursor(int size) { // a blade in the light grey of the menus, with the red mark that stands at the selected entry
-    BITMAPV5HEADER h{}; h.bV5Size = sizeof h; h.bV5Width = size; h.bV5Height = -size; h.bV5Planes = 1; h.bV5BitCount = 32; h.bV5Compression = BI_BITFIELDS; h.bV5RedMask = 0xFF0000; h.bV5GreenMask = 0xFF00; h.bV5BlueMask = 0xFF; h.bV5AlphaMask = 0xFF000000; void* bits = nullptr; HDC dc = GetDC(nullptr); HBITMAP b = CreateDIBSection(dc, (BITMAPINFO*)&h, DIB_RGB_COLORS, &bits, nullptr, 0); ReleaseDC(nullptr, dc); if (!b) return nullptr;
+namespace rsx { void pointer_picture(const u32* px, u32 size, float hot); } // gpu/trophies.cpp
+static void cursor_pixels(int size, u32* px) { // a blade in the light grey of the menus, with the red mark that stands at the selected entry; premultiplied
     static const float blade[][2] = { { 2, 2 }, { 2, 23.5f }, { 8.2f, 17.6f }, { 18.5f, 17.6f } }, mark[][2] = { { 9.5f, 20.2f }, { 20.5f, 20.2f }, { 19.2f, 23.4f }, { 8.2f, 23.4f } };
     auto dist = [](const float (*q)[2], float x, float y) { float d = 1e9f; bool in = false; for (int i = 0, j = 3; i < 4; j = i++) { float ex = q[j][0] - q[i][0], ey = q[j][1] - q[i][1], wx = x - q[i][0], wy = y - q[i][1], t = std::min(std::max((wx * ex + wy * ey) / (ex * ex + ey * ey), 0.f), 1.f); d = std::min(d, std::hypot(wx - ex * t, wy - ey * t)); if ((q[i][1] > y) != (q[j][1] > y) && x < ex * (y - q[i][1]) / ey + q[i][0]) in = !in; } return in ? -d : d; };
     const float k = 28.f / size; auto cover = [&](float d) { return std::min(std::max(.5f - d / k, 0.f), 1.f); };
     for (int y = 0; y < size; y++) for (int x = 0; x < size; x++) {
         float u = (x + .5f) * k, v = (y + .5f) * k, a = dist(blade, u, v), m = dist(mark, u, v), solid = std::max(cover(a - 1.2f), cover(m - 1.f)), light = cover(a), red = cover(m); float g = 236 - 3.2f * v; float r = (g * light + 178 * red), gr = (g * light + 8 * red), bl = ((g - 8) * light + 8 * red);
-        auto c = [](float f) { return (u32)std::min(std::max(f, 0.f), 255.f); }; ((u32*)bits)[y * size + x] = (u32)(solid * 255 + .5f) << 24 | c(r * solid) << 16 | c(gr * solid) << 8 | c(bl * solid); }
-    HBITMAP none = CreateBitmap(size, size, 1, 1, nullptr); rsx::pointer_picture((const u32*)bits, (u32)size, 2 / k); ICONINFO ii{ FALSE, (DWORD)(2 / k), (DWORD)(2 / k), none, b }; HCURSOR r = (HCURSOR)CreateIconIndirect(&ii); if (const char* e = getenv("KZ_CURSOR_OUT")) if (FILE* f = fopen(e, "wb")) { fwrite(bits, 4, (size_t)size * size, f); fclose(f); } DeleteObject(none); DeleteObject(b); return r;
+        auto c = [](float f) { return (u32)std::min(std::max(f, 0.f), 255.f); }; px[y * size + x] = (u32)(solid * 255 + .5f) << 24 | c(r * solid) << 16 | c(gr * solid) << 8 | c(bl * solid); }
+    rsx::pointer_picture(px, (u32)size, 2 / k); if (const char* e = getenv("KZ_CURSOR_OUT")) if (FILE* f = fopen(e, "wb")) { fwrite(px, 4, (size_t)size * size, f); fclose(f); }
+}
+#ifdef _WIN32
+namespace rsx { extern bool (*kz_window_message)(void* window, unsigned message, u64 w, s64 l, s64* result); } // gpu/vk.cpp
+static bool captured; static HCURSOR own_cursor;
+static HCURSOR make_cursor(int size) {
+    BITMAPV5HEADER h{}; h.bV5Size = sizeof h; h.bV5Width = size; h.bV5Height = -size; h.bV5Planes = 1; h.bV5BitCount = 32; h.bV5Compression = BI_BITFIELDS; h.bV5RedMask = 0xFF0000; h.bV5GreenMask = 0xFF00; h.bV5BlueMask = 0xFF; h.bV5AlphaMask = 0xFF000000; void* bits = nullptr; HDC dc = GetDC(nullptr); HBITMAP b = CreateDIBSection(dc, (BITMAPINFO*)&h, DIB_RGB_COLORS, &bits, nullptr, 0); ReleaseDC(nullptr, dc); if (!b) return nullptr;
+    cursor_pixels(size, (u32*)bits); const float k = 28.f / size;
+    HBITMAP none = CreateBitmap(size, size, 1, 1, nullptr); ICONINFO ii{ FALSE, (DWORD)(2 / k), (DWORD)(2 / k), none, b }; HCURSOR r = (HCURSOR)CreateIconIndirect(&ii); DeleteObject(none); DeleteObject(b); return r;
 }
 static void capture(HWND h, bool on) { if (on) { RECT r; GetClientRect(h, &r); MapWindowPoints(h, nullptr, (POINT*)&r, 2); ClipCursor(&r); } else if (captured) ClipCursor(nullptr); captured = on; }
 // Raw input. Each report is a WM_INPUT message; a fast mouse sends 1000 to 8000 a second, and handled one message at a time they can fall
@@ -194,6 +209,9 @@ static bool on_message(void* window, unsigned m, u64 w, s64 l, s64* result) {
     }
     return false;
 }
+#else
+#include "kbm_window.inc"
+#endif
 
 // ---- scripts for tests without a window. KZ_KBM="12:w~2,14:mouse1,15:look/400/0~1": keys held from a time on, the mouse moving by so many counts per second.
 // KZ_KBM_LIVE=file: the words in the file hold as long as they stand there ("w lshift look/100/0").
@@ -216,8 +234,14 @@ static void script_main() {
     }
 }
 
+void kz3_physics_init(); // kz3_physics.cpp
 void kbm_init() {
-    kz3_input_init(); kz3_cursor_init(); controls_load(); pad_map_load(); rsx::kz_window_message = on_message;
+    kz3_input_init(); kz3_physics_init(); kz3_cursor_init(); controls_load(); pad_map_load(); 
+#ifdef _WIN32
+    rsx::kz_window_message = on_message;
+#else
+    rsx::kz_window_event = on_window_event; rsx::kz_window_tick = on_window_tick;
+#endif
     if (getenv("KZ_CURSOR_OUT")) make_cursor(128);
     if (getenv("KZ_KBM") || getenv("KZ_KBM_LIVE")) std::thread(script_main).detach();
 }

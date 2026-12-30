@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=K3XPC
+GenericName=Killzone 3 from your own copy
+Comment=Plays your own copy of Killzone 3
+Exec=AppRun
+Icon=k3xpc
+Categories=Game;ActionGame;
+Terminal=false
+StartupWMClass=K3XPC

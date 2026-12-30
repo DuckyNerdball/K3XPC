@@ -1,3 +1,6 @@
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 // Renderer tests: small scenes sent as RSX command streams, with the resulting guest memory compared to values worked out by hand.
 //   rsx_tests [scenes | programs PACK [LIMIT] | bench | die NAME] [--no-validate]
 #include "rig.h"
@@ -227,7 +230,7 @@ static void surfaces() { // drawing, then reading the result in every way the en
 }
 
 static void depth_read() { // a depth surface with one sample read where it is (TK_DEPTH), and copies of a surface that is read while it is drawn to
-    auto off = [](const char* n) { const char* e = getenv(n); return e && *e == '0'; }; const u64 one = vk.depth24 == VK_FORMAT_D24_UNORM_S8_UINT && !off("KZ_DEPTH_READ") ? 1 : 0, lazy = off("KZ_CROP_LAZY") ? 0 : 1; // what the card and the switches allow
+    auto off = [](const char* n) { const char* e = getenv(n); return e && *e == '0'; }; const u64 one = vk.depth_direct && !off("KZ_DEPTH_READ") ? 1 : 0, lazy = off("KZ_CROP_LAZY") ? 0 : 1; // what the card and the switches allow
     Rt r; use_rt(r); FProgram three; three.op({ .op = 0x17, .dst = 1, .mask = 7, .a = fin(), .input = 4 }); three.op({ .op = 1, .a = fr(1, 0xA4) }); three.end(); // R1.xyz = tex0(TEX0), R0 = R1.xyzz: the fourth byte, the stencil, is not used
     const u32 fp3 = next_fp; load(three); const u32 fp4 = next_fp; load(sample0()); use_pass_vp({ { 0, 0 }, { 7, 8 } }); const Tex zt{ .ea = r.zeta, .fmt = 0xA5, .w = 64, .h = 64, .pitch = 256, .remap = 0xAA93 };
     for (u32 d : { 0u, 1u, 0x123456u, 0x7FFFFFu, 0x800000u, 0x800001u, 0xABCDEFu, 0xFFFFFEu, 0xFFFFFFu }) {
@@ -403,9 +406,17 @@ int main(int argc, char** argv) {
         std::string n = argc > 2 ? argv[2] : ""; Rt r; use_rt(r); use_pass_vp({ { 0, 0 } }); load(constant_color(1, 1, 1, 1)); if (n == "method") M(0x1F90, 5); if (n == "class") M(0x2400, 1); if (n == "window-offset") { M(WINDOW_OFFSET, 1); rect(64, 64, 0, 0, 1, 1); } if (n == "format") { load(sample0()); use_tex(0, { .ea = T, .fmt = 0xAD, .w = 4, .h = 4, .pitch = 64 }); rect(64, 64, 0, 0, 1, 1); } if (n == "surface") { r.fmt = 9; use_rt(r); rect(64, 64, 0, 0, 1, 1); }
         printf("nothing stopped '%s'\n", n.c_str()); return 0;
     }
-    if (mode == "programs") { int bad = program_tests(argc > 2 ? argv[2] : "gamedata/shaders/programs.bin", argc > 3 && argv[3][0] != '-' ? atoi(argv[3]) : ~0u); backend_wait(); vk_shutdown(); printf("%u validation errors\n", vk_errors.load()); return bad || vk_errors; }
+    if (mode == "programs") { int bad = program_tests(argc > 2 ? argv[2] : "gamedata/shaders/programs.bin", argc > 3 && argv[3][0] != '-' ? atoi(argv[3]) : ~0u); backend_wait(); vk_shutdown(); printf("%u validation errors\n", vk_errors.load());
+#ifndef _WIN32
+        fflush(nullptr); _exit(bad || vk_errors); // as at the end
+#endif
+        return bad || vk_errors; }
     if (mode == "bench") { bench(); vk_shutdown(); return 0; }
     static const std::pair<const char*, void (*)()> all[] = { { "clears", clears }, { "no program", no_program }, { "no program drawn", no_program_drawn }, { "depth bytes", depth_bytes }, { "interpolation", interpolation }, { "vertex formats", vertex_formats }, { "bad addresses", bad_addresses }, { "primitives", primitives }, { "blending", blending }, { "stencil", stencil }, { "depth state", depth_state }, { "textures", textures }, { "constants", constants }, { "targets", targets_ }, { "antialiasing", antialiasing }, { "surfaces", surfaces }, { "depth read", depth_read }, { "shared memory", shared_memory }, { "shared, other width", shared_widths }, { "shared, choice", shared_choice }, { "shared, at random", shared_random }, { "operand limits", operand_limits }, { "transfers", transfers }, { "pool moves", pool_moves } };
     for (auto [n, f] : all) { scene = n; u32 c = checks, b = failures; reset_state(); f(); printf("%-16s %3u checks, %u failed\n", n, checks - c, failures - b); }
-    backend_wait(); vk_shutdown(); printf("%u checks, %u failures, %u validation errors\n", checks, failures, vk_errors.load()); return failures || vk_errors ? 1 : 0;
+    backend_wait(); vk_shutdown(); printf("%u checks, %u failures, %u validation errors\n", checks, failures, vk_errors.load());
+#ifndef _WIN32
+    fflush(nullptr); _exit(failures || vk_errors ? 1 : 0); // glibc would wait for ever for the threads that still sleep (see main.cpp)
+#endif
+    return failures || vk_errors ? 1 : 0;
 }

@@ -1,4 +1,9 @@
 #version 450
+#ifdef NATIVE
+#extension GL_EXT_spirv_intrinsics : enable
+spirv_execution_mode(extensions = ["SPV_KHR_float_controls"], capabilities = [4468], 4463, 32); // every 32-bit sum and product is cut off towards zero, as on an SPU ..
+spirv_execution_mode(extensions = ["SPV_KHR_float_controls"], capabilities = [4465], 4460, 32); // .. and what is smaller than the smallest normal number is zero
+#endif
 // Killzone 3's post effects, which the console computes on its SPUs (Gfx.Post.*, wws24..wws43): one dispatch per node of the engine's graph
 // (gpu/post_kz3_plan.h makes the steps, docs/POST_KZ3.md says how each formula was found and how exact it is).
 // `m` is a copy of the main memory the effects work in, as words: A8R8G8B8 pixels are 0xAARRGGBB, 64-bit pixels are (A << 16 | R, G << 16 | B).
@@ -38,6 +43,17 @@ uvec4 cut(vec4 v) { return uvec4(max(v * LESS, 0.0)); }
 const uint SIGN = 0x80000000u, ONE = 0x3F800000u;
 uint fb(float v) { return floatBitsToUint(v); }
 uint x_pack(uint s, int e, uint mant) { return e <= 0 ? s : e >= 255 ? s | 0x7F800000u : s | uint(e) << 23 | mant & 0x7FFFFFu; }
+#ifdef NATIVE
+// The same with the card's own arithmetic, where it can be told to cut off (post_kz3.cpp: only with Mesa's driver for AMD, on which every step was compared with the integers: tests/post_kz3/build_native.sh).
+// Eight times and more as fast. Numbers with exponent 255 are not numbers here: what makes one (1 / 0) is looked after by those who use it.
+#define F(a) uintBitsToFloat(a)
+uint xmul(uint a, uint b) { precise float r = F(a) * F(b); return fb(r); }
+uint xadd(uint a, uint b) { precise float r = F(a) + F(b); return fb(r); }
+uint xsub(uint a, uint b) { precise float r = F(a) - F(b); return fb(r); }
+uint xmulp(uint a, uint b) { return xmul(a, b); }
+uint xaddp(uint a, uint b) { return xadd(a, b); }
+uint xfma(uint a, uint b, uint c) { precise float r = fma(F(a), F(b), F(c)); return fb(r); }
+#else
 uint xmul(uint a, uint b) {
   uint ea = a >> 23 & 255u, eb = b >> 23 & 255u, s = (a ^ b) & SIGN; if (ea == 0u || eb == 0u) return s;
   uint hi, lo; umulExtended(a & 0x7FFFFFu | 0x800000u, b & 0x7FFFFFu | 0x800000u, hi, lo); int e = int(ea + eb) - 127;
@@ -73,8 +89,21 @@ uint xfma(uint a, uint b, uint c) { // a * b + c, cut off once
   if ((hi & 0x8000u) != 0u) { e++; P = uvec2(hi << 15 | lo >> 17, lo << 15); } else P = uvec2(hi << 16 | lo >> 16, lo << 16);
   return x_sum(s, e, P, c & SIGN, int(ec), uvec2((c & 0x7FFFFFu | 0x800000u) << 7, 0u));
 }
+#endif
 uint xfms(uint a, uint b, uint c) { return xfma(a, b, c ^ SIGN); }  // a * b - c
 uint xfnms(uint a, uint b, uint c) { return xfma(a ^ SIGN, b, c); } // c - a * b
+#ifdef NATIVE
+bool x_over(uint q, float a) { precise float r = fma(-F(q), a, 1.0); return r < 0.0; } // q * a > 1: what is left is cut off, but its sign is right
+uint xrecip(uint a) { // the card's 1 / a is off by one at the most; from there to the largest number that is not above it
+  uint v = a & 0x7FFFFFFFu, s = a & SIGN; if (v < 0x800000u) return s | 0x7FFFFC00u; if (v > 0x7E7FFFFFu) return 0u;
+  uint e = v >> 23, m = v & 0x7FFFFFu | ONE; float f = F(m); uint q = fb(1.0 / f); q -= uint(x_over(q, f)); q -= uint(x_over(q, f)); q += uint(!x_over(q + 1u, f)); q += uint(!x_over(q + 1u, f)); return s | q + (127u - e << 23);
+}
+bool x_square(uint s, float a) { precise float r = fma(-F(s), F(s), a); return r < 0.0; } // s * s > a
+uint xsqrt(uint a) {
+  uint e = a >> 23 & 255u; if (e == 0u) return 0u; uint odd = e + 1u & 1u; float f = F(a & 0x7FFFFFu | 127u + odd << 23); // 1 <= f < 4
+  uint s = fb(sqrt(f)); s -= uint(x_square(s, f)); s -= uint(x_square(s, f)); s += uint(!x_square(s + 1u, f)); s += uint(!x_square(s + 1u, f)); return s + (uint(int(e - 127u - odd) >> 1) << 23);
+}
+#else
 uint xrecip(uint a) { // the pair frest, fi: 1 / a
   uint e = a >> 23 & 255u, s = a & SIGN; if (e == 0u) return s | 0x7FFFFC00u; if ((a & 0x7FFFFFFFu) > 0x7E7FFFFFu) return 0u;
   uint d = a & 0x7FFFFFu | 0x800000u; if (d == 0x800000u) return s | (254u - e) << 23;
@@ -88,13 +117,22 @@ uint xsqrt(uint a) {
   for (int i = 0; i < 8; i++) { uint t = s + 1u; umulExtended(t, t, h, l); if (h < nh || (h == nh && l <= nl)) s = t; else break; }
   return uint((k >> 1) + 138) << 23 | s & 0x7FFFFFu;
 }
+#endif
 uint xrsqrt(uint a) { a &= 0x7FFFFFFFu; return a < 0x800000u ? 0x7FFFFC00u : xrecip(xsqrt(a)); } // the pair frsqest, fi: 1 / sqrt(|a|), two steps
 int xord(uint a) { uint v = a & 0x7FFFFFFFu; return v < 0x800000u ? 0 : (a & SIGN) != 0u ? -int(v) : int(v); }
+#ifdef NATIVE
+bool xgt(uint a, uint b) { return F(a) > F(b); }
+#else
 bool xgt(uint a, uint b) { return xord(a) > xord(b); }
+#endif
 uint xclamp01(uint a) { if (xgt(a, ONE)) a = ONE; return xgt(0u, a) ? 0u : a; }
+#ifdef NATIVE
+uint xtou(uint a, int scale) { return uint(clamp(F(a), 0.0, 1048576.0) * float(1 << scale)); } // cfltu: a * 2^scale as a whole number; none here comes near the end of the range
+#else
 uint xtou(uint a, int scale) { // cfltu: a * 2^scale as a whole number
   int e = int(a >> 23 & 255u); if (e == 0 || (a & SIGN) != 0u) return 0u; e += scale - 150; uint v = a & 0x7FFFFFu | 0x800000u; return e >= 9 ? 0xFFFFFFFFu : e >= 0 ? v << e : e > -24 ? v >> -e : 0u;
 }
+#endif
 // The walk of a coordinate through a tile, row after row: from x, `rows` times (n times + d, then - back), then n2 times + d; every sum cut off. The console's programs
 // do not start a row afresh, so a pixel's coordinate depends on all rows above it. On whole numbers of the finest last bit (sign and size apart), where 32 bits hold them.
 // A row is not walked again while it only moves beside the one before: if a row ends e - s from where it started, the next rows do the same as long as every sum
@@ -122,7 +160,11 @@ uint xwalk(uint x, uint d, int n, uint back, int rows, int n2) {
   }
   for (int r = 0; r < rows; r++) { for (int i = 0; i < n; i++) x = xadd(x, d); x = xsub(x, back); } for (int i = 0; i < n2; i++) x = xadd(x, d); return x;
 }
+#ifdef NATIVE
+uint xsteps(uint x, uint d, int n) { precise float v = F(x); for (int i = 0; i < n; i++) v += F(d); return fb(v); }
+#else
 uint xsteps(uint x, uint d, int n) { return xwalk(x, d, 0, d, 0, n); } // x + d + d + .. (n times, d > 0), every sum cut off
+#endif
 int xtoi(uint a) { // cflts: a as a whole number, cut off towards zero
   int e = int(a >> 23 & 255u) - 150; if (e < -23) return 0; bool neg = (a & SIGN) != 0u; if (e >= 8) return neg ? -2147483647 - 1 : 2147483647; uint v = a & 0x7FFFFFu | 0x800000u; v = e >= 0 ? v << e : v >> -e; return neg ? -int(v) : int(v);
 }
@@ -185,11 +227,18 @@ void main() {
     for (int n = 0; n < 4; n++) { c[n] = xmul(fb(float(i[n])), k); if (xgt(c[n], ONE)) c[n] = ONE; if (!xgt(c[n], 0u)) c[n] = 0u; r[n] = xtou(xmul(c[n], F255), 0) & 255u; }
     r.x = xtou(xmul(xadd(xadd(xadd(xmul(c.x, 0u), xmul(c.y, 0x3E999999u)), xmul(c.z, 0x3F170A3Du)), xmul(c.w, 0x3DE147AEu)), F255), 0) & 255u;
   } else if (OP == VIGNETTE) { // blends towards a colour by the distance from the middle. The console steps through each tile with sums that are cut off: so here.
+#ifdef NATIVE
+    uint X = m[kind + p.x], Y = m[kind + w + p.y]; // tables() in post_kz3_plan.h has made these steps
+#else
     int cols = w / tw, rows = h / th, tx = p.x / tw, ty = p.y / th, lx = p.x - tx * tw, ly = p.y - ty * th;
     uint ic = xinv(cols), ir = xinv(rows), x0 = xmul(ic, fb(float(tx))), y0 = xmul(ir, fb(float(ty))), dy = xmul(xinv(th), xsub(xadd(y0, ir), y0)), y = xsteps(y0, dy, ly);
     const uint TWO = 0x40000000u; uint X0 = xfms(x0, TWO, ONE), X1 = xfms(xadd(x0, ic), TWO, ONE), Y = xfms(y, TWO, ONE), d4 = xmul(xsub(X1, X0), xrecip(fb(float(tw) * 0.25)));
     uint X = xsteps(xfma(d4, fb(float((lx & 3) - 4) * 0.25), X0), d4, (lx >> 2) + 1);
+#endif
     uint d = xrecip(xrsqrt(xfma(X, X, xmul(Y, Y)))), rr = xrecip(xsub(m[param + 1], m[param])), t = xclamp01(xfma(d, rr, xfnms(rr, m[param], 0u)));
+#ifdef NATIVE
+    if ((rr & 0x7F800000u) == 0x7F800000u) t = xgt(d, m[param]) ? ONE : 0u; // both edges at the same place: the SPU's largest number is no number here
+#endif
     const uint K = 0x3F808081u; uvec4 col = bytes(m[param + 3]), c = at4(p.x, p.y); uint k = xmul(xmul(t, t), xmul(xbyte(col.w), K)), nk = xsub(ONE, k); uvec4 to = uvec4(ONE, xmul(xbyte(col.z), K), xmul(xbyte(col.y), K), xmul(xbyte(col.x), K));
     for (int n = 0; n < 4; n++) r[n] = xtou(xmul(xfma(xmul(xbyte(c[n]), K), nk, n == 0 ? k : xmul(to[n], k)), 0x3F7F0000u), 8) & 255u;
   } else if (OP == GRAIN) { // how strong the grain is, by brightness
@@ -198,19 +247,27 @@ void main() {
   } else if (OP == ILR) { // eight reflections of the picture, scaled about its middle, each with its tint. x runs from -1 in steps of 8 / w (four pixels), y in steps of 2 / h
     const uint SCALE[8] = { 0xBE73CF3Du, 0xBE8E38E3u, 0xBEC4EC4Fu, 0xBF0E38E3u, 0xBF36DB6Du, 0xBF44EC4Fu, 0x40200000u, 0x3FA00000u }, TWO = 0x40000000u, MINUS1 = 0xBF800000u;
     const uvec3 TINT[8] = { uvec3(21, 9, 27), uvec3(16, 12, 30), uvec3(12, 16, 24), uvec3(24, 21, 21), uvec3(30, 21, 12), uvec3(30, 9, 6), uvec3(30, 18, 9), uvec3(30, 9, 6) };
+#ifdef NATIVE
+    uint fw = fb(float(w)), fh = fb(float(h)), x = xsteps(m[kind + p.y * 5 + (p.x & 3)], m[kind + h * 5], p.x >> 2), y = m[kind + p.y * 5 + 4]; // tables(): where each row begins
+#else
     uint fw = fb(float(w)), fh = fb(float(h)), rw = xrecip(fw), rh = xrecip(fh), t = xmul(TWO, rw), dx = xfma(xfnms(t, fw, TWO), rw, t); t = xmul(TWO, rh); uint dy = xfma(xfnms(t, fh, TWO), rh, t), d4 = xmul(dx, 0x40800000u);
     int lane = p.x & 3, groups = w / 20 * 5; uint x = lane == 0 ? MINUS1 : lane == 1 ? xsub(dx, ONE) : lane == 2 ? xsub(xadd(dx, dx), ONE) : xfms(dx, 0x40400000u, ONE), y = MINUS1;
     // the console does not begin a row at -1 again: it takes 2 off where the row before ended, and the sums are cut off
     x = xwalk(x, d4, groups, TWO, p.y, p.x >> 2); y = xsteps(y, dy, p.y);
+#endif
     uvec3 sum = uvec3(0);
     for (int k = 0; k < 8; k++) { int ix = clamp(xtoi(xmul(x, xmul(fw, SCALE[k]))), -(w >> 1), (w >> 1) - 1), iy = clamp(xtoi(xmul(y, xmul(fh, SCALE[k]))), -(h >> 1), (h >> 1) - 1); sum += at4(ix + (w >> 1), iy + (h + 1 >> 1)).yzw * TINT[k]; }
     r = uvec4(0, min(sum, uvec3(65535)) >> 8);
   } else if (OP == ILRSHARP) { // adds the reflections' small picture (pic), turned about its middle and 0.7 times as large: red * 50, green * 20, blue * 10, / 256
     // The console steps through each tile with sums that are cut off, and does not start a row where the one before started: so here.
+#ifdef NATIVE
+    int cols = w / tw, tx = p.x / tw, lx = p.x - tx * tw, at = kind + h + cols; uint X = xsteps(m[at + (p.y % th * cols + tx) * 4 + (lx & 3)], m[kind + h + tx], lx >> 2), Y = m[kind + p.y]; // tables()
+#else
     int cols = w / tw, rows = h / th, tx = p.x / tw, ty = p.y / th, lx = p.x - tx * tw, ly = p.y - ty * th; const uint TWO = 0x40000000u;
     uint ic = xinv(cols), ir = xinv(rows), x0 = xmul(ic, fb(float(tx))), y0 = xmul(ir, fb(float(ty))), X0 = xfms(x0, TWO, ONE), Y0 = xfms(y0, TWO, ONE);
     uint DX = xsub(xfms(xadd(x0, ic), TWO, ONE), X0), DY = xsub(xfms(xadd(y0, ir), TWO, ONE), Y0), dx = xmul(xinv(tw), DX), dy = xmul(xinv(th), DY), d4 = xmul(dx, 0x40800000u);
     uint X = xwalk(xfma(dx, fb(float(lx & 3)), X0), d4, tw >> 2, DX, ly, lx >> 2); uint Y = xsteps(Y0, dy, ly);
+#endif
     ivec4 q = ivec4(m[param + 4], m[param + 5], m[param + 6], m[param + 7]); int W = q.z - q.x, H = q.w - q.y; const uint SCALE = 0xBFB6DB6Du; // the picture's part: x0, y0, x1, y1; -1.42857134
     int ix = max(min(xtoi(xmul(X, xmul(fb(float(W)), SCALE))), (W >> 1) - 1), -(W >> 1)), iy = max(min(xtoi(xmul(Y, xmul(fb(float(H)), SCALE))), (H >> 1) - 1), -(H >> 1));
     uvec4 s = bytes(m[pic + (q.y + (H >> 1) + iy) * (int(m[param]) >> 2) + q.x + (W >> 1) + ix]); r = min(bytes(m[o]) + (min(s * uvec4(0, 50, 20, 10), uvec4(65535)) >> 8 & 255u), uvec4(255));

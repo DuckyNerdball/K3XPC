@@ -145,7 +145,11 @@ static void job_count(const char* name, u64 ns) {
 static const Worker::Plugin* find_plugin(SpuThread& s, Worker& me, u32 target) {
     for (auto& g : me.plugins) if (g.p && target - g.base < g.p->mem_size && !memcmp(s.ls + g.base, g.p->guid, 16)) return &g;
     for (u32 a = target & ~15u; a >= LS_IMAGE; a -= 16) if (ls32(s, a + 0x20) == 0xC0DEC0DE) {
-        auto* p = spu_find_program(s.ls + a); if (!p || target - a >= p->mem_size) return nullptr;
+        auto* p = spu_find_program(s.ls + a);
+#ifndef _WIN32
+        if (!p || target - a >= p->mem_size) continue; // the instructions between are not always there (block_copy.cpp)
+#endif
+        if (!p || target - a >= p->mem_size) return nullptr;
         auto& g = me.plugins[me.plugin_next++ & 3]; g = { p, a }; return &g;
     }
     return nullptr;
@@ -222,6 +226,9 @@ static u32 job_cap_run(SpuThread& s, Worker& me, const SpuProgram& p, u32 base, 
     kz_log("KZ_JOB_CAP: %s, %u lines, %u gets, %u puts", n.c_str(), h.lines, h.gets, h.puts); if (--job_cap().left == 0) kz_log("KZ_JOB_CAP: done"); return r;
 }
 
+#ifndef _WIN32
+void probe_store(u8* ls); void probe_job(const char* program); // linux/src/probe_search.cpp: the tree of the light probes need not be copied
+#endif
 // Policy module. Everything outside the running program ends up in policy_ext: kernel calls, jobs, and jobs calling back.
 static u32 policy_ext(SpuThread& s, u32 target) {
     Worker& me = *(Worker*)s.owner; SpuContext& c = s.c; const SpuProgram& pm = *me.policy; u32 ret = spu_word0(c.r[0]) & kSpuLsMask;
@@ -256,6 +263,9 @@ static u32 policy_ext(SpuThread& s, u32 target) {
 #endif
      if (jobs_on) hitch_job_starts(ran->name, me.index, t0);
      u64 sound0 = 0, sound_c0 = 0; if (me.in->nspus == 1 && sound_trace_on()) { sound0 = gcm_time_ns(); QueryThreadCycleTime(GetCurrentThread(), &sound_c0); }
+#ifndef _WIN32
+     probe_job(ran->name);
+#endif
      s.late = chain_is_late(ran->name); const u32 chained = chain_begin(s, *ran, base, ret); chain_check_begin(s, ran->name);
      u32 r = cap >= 0 ? job_cap_run(s, me, *ran, base, target, ret, cap) : spu_run(c, *ran, base, target, ret); chain_check_end(s); chain_end(chained); s.late = false;
      static const double sound_slow = [] { const char* e = getenv("KZ_SOUND_SLOW"); return e ? atof(e) - 1 : 0.; }(); // tests: a processor that takes so many times as long for the sound
@@ -286,6 +296,9 @@ static void run_policy(Worker& me, u32 wid) {
     if (w.size > LS_IMAGE + 0x1000 - LS_POLICY) kz_fatal(nullptr, "SPURS policy module %08X is too large (%X)", w.module, w.size);
     memcpy(s.ls + LS_POLICY, P(w.module), w.size);
     me.policy = spu_find_program(s.ls + LS_POLICY); if (!me.policy) kz_fatal(nullptr, "SPURS policy module at %08X was not recompiled", w.module);
+#ifndef _WIN32
+    probe_store(s.ls);
+#endif
     spu_reset(s); kernel_area(s, me, wid); s.name = me.policy->name; s.ext = policy_ext; s.stop = nullptr; s.event = port_event; me.job = nullptr;
     if (jt_on) s.c.mem = nullptr;
     s.c.r[0] = spu_pref(KERNEL_EXIT); s.c.r[3] = spu_pref(0x100); s.c.r[4] = pref64(w.arg);
@@ -654,6 +667,9 @@ HLE(cellSpursGetWorkloadInfo) { // (spurs, id, info[48]). The engine takes "read
     const bool wait = !w.cont && list_open(*in, i); if (w.cont) w.open_since = 0;
     st8(P(o + 32), (u8)(wait ? 1 : w.cont)); st8(P(o + 33), 1); st8(P(o + 34), (u8)w.max_cont); st8(P(o + 35), ld8(P(in->ea + S_READY + i)));
     st8(P(o + 36), (u8)w.idle_request); st8(P(o + 37), (ld16(P(in->ea + S_SIGNAL)) & 0x8000 >> i) != 0); memset(P(o + 38), 0, 10);
+#ifndef _WIN32
+    if (wait) { lock.unlock(); void nap(u64 us); nap(20); } else // see queue_pause (gcm.cpp): asking for its turn again and again wastes the power the graphics chip shares
+#endif
     if (wait) { lock.unlock(); SwitchToThread(); } // the caller asks again at once, and the workers need the lock
     RET(OK);
 }

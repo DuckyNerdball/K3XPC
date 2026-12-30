@@ -27,7 +27,7 @@ struct Image {
 struct ImageDesc { VkFormat fmt; u32 w, h, d = 1, levels = 1, layers = 1, samples = 1; bool cube = false, mutable_fmt = false; VkImageUsageFlags usage = 0; };
 
 struct Device {
-    VkInstance inst; VkPhysicalDevice phys; VkDevice dev; VkQueue queue; u32 family;
+    VkInstance inst; VkPhysicalDevice phys; VkDevice dev; VkQueue queue; u32 family; bool real_half = false; /* fragment programs round through a real 16-bit type */ bool cuts = false; /* its 32-bit floats can be told to cut off towards zero, and do (post_kz3.cpp) */ bool depth_direct = false; /* programs may read the engine's depth from the depth image itself (TK_MSD, TK_DEPTH) */
     VkPhysicalDeviceProperties props; VkPhysicalDeviceFeatures feat; VkPhysicalDeviceMemoryProperties mem;
     bool maker_driver = false;                                         // AMD's own driver for Windows
     bool depth_ordered = false;                                        // the copy of the depth is kept in the order the programs read it (surface_ordered); cards that read it wrongly through a view (depth_test.cpp)

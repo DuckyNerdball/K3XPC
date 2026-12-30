@@ -39,5 +39,5 @@ int main(int argc, char** argv) {
     if (!memory.empty()) { FILE* o = fopen(memory.c_str(), "wb"); if (!o) return 1;
         for (auto [from, to] : { std::pair{ 0xC0000000u, 0xCF900000u }, { 0x20000000u, 0x30000000u } }) for (u32 a = from; a < to;) { MEMORY_BASIC_INFORMATION m; VirtualQuery(g_mem + a, &m, sizeof m); const u32 e = (u32)std::min<u64>(to, (u64)((u8*)m.BaseAddress + m.RegionSize - g_mem));
             if (m.State == MEM_COMMIT) { guest_read(a, e - a); for (u32 q = a; q < e; q += 4096) { u64 v[2] = { q, hash_bytes(g_mem + q, 4096) }; fwrite(v, 8, 2, o); } } a = e; } fclose(o); }
-    backend_wait(); backend_report(); vk_shutdown(); fprintf(stderr, "%u flips, %u draws, %u validation errors\n", flips, draws, vk_errors.load()); return vk_errors ? 1 : 0;
+    backend_wait(); backend_report(); vk_shutdown(); fprintf(stderr, "%u flips, %u draws, %u validation errors\n", flips, draws, vk_errors.load()); fflush(nullptr); _exit(vk_errors ? 1 : 0); // as the game: some of its threads still run, and one run in twenty fell over the objects that `return` takes down under them
 }

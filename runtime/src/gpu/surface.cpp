@@ -24,7 +24,7 @@ static u32 swap_of(const Surface& s) { return s.bpp == 8 ? 2 : s.bpp == 16 ? 4 :
 static VkFormat texel_format(const Surface& s) { return s.zfmt == 2 ? VK_FORMAT_B8G8R8A8_UNORM : s.zfmt == 1 ? VK_FORMAT_R16_UNORM : s.native->fmt; }
 
 // KZ_GPU_PASSES: names for the conversions and copies of each surface
-static u32 mark_ea; struct Mark { const char* name; u32 id; };
+static u32 mark_ea; namespace { struct Mark { const char* name; u32 id; }; }
 static Mark mark_of(const char* kind, const Image* d, u32 area) {
     if (!marks_on) return { kind, 1 }; static std::map<std::string, u32> ids; static std::map<std::string, std::string> keep; char b[96]; snprintf(b, sizeof b, "%s %08X %ux%u", kind, mark_ea, d->w, d->h);
     auto [i, fresh] = ids.emplace(b, 10000 + (u32)ids.size()); (void)area; return { i->first.c_str(), i->second };
@@ -313,10 +313,10 @@ bool surface_textures(const TexDesc& d, Surface* const* bound, u32 nb, Image*& i
         }
         if (c->i->layout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL) { pass_end(); image_use(c->i, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, false); } c->i->last_batch = cur->id; image = c->i; return true;
     }
-    if (may & (s->zfmt ? 2 : 1) && exact && s->samples() == 2 && s->ax == 2 && (s->zfmt ? s->zfmt == 2 && !stencil && s->native->fmt == VK_FORMAT_D24_UNORM_S8_UINT : !is_bound)) {
+    if (may & (s->zfmt ? 2 : 1) && exact && s->samples() == 2 && s->ax == 2 && (s->zfmt ? s->zfmt == 2 && !stencil && vk.depth_direct : !is_bound)) {
         const VkImageLayout l = s->zfmt ? VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL; if (s->native->layout != l) { pass_end(); image_use(s->native, l, false); }
         s->native->last_batch = cur->id; image = s->native; *direct = may & 3; return true; }
-    if (may & 4 && exact && s->zfmt == 2 && s->samples() == 1 && !stencil && s->native->fmt == VK_FORMAT_D24_UNORM_S8_UINT) { // one sample: the depth image as it is, where the texel image would have the same size (TK_DEPTH)
+    if (may & 4 && exact && s->zfmt == 2 && s->samples() == 1 && !stencil && vk.depth_direct) { // one sample: the depth image as it is, where the texel image would have the same size (TK_DEPTH)
         if (s->native->layout != VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL) { pass_end(); image_use(s->native, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL, false); }
         s->native->last_batch = cur->id; image = s->native; *direct = 4; stat_depth_reads++; return true; }
     if (ms_n > 2 && s->samples() == 2 && !s->zfmt) if (const bool pick = d.fmt != 0x85; pick != s->pick) { s->pick = pick; s->texel_version = 0; }

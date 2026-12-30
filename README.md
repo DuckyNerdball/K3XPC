@@ -1,6 +1,10 @@
-# K3XPC: Killzone 3 on PC
+# K3XPC: Killzone 3 on PC and Steam Deck
 
-**K3XPC runs Killzone 3 natively on Windows, built from your own copy of the game.** It is not an emulator: the game's original PS3 code is translated into native x86-64 code on your PC, and its graphics run on a Vulkan renderer of our own. You get the original game and the original engine, at the resolutions and frame rates of a modern PC.
+**K3XPC runs Killzone 3 natively on Windows, Linux and the Steam Deck, built from your own copy of the game.** It is not an emulator: the game's original PS3 code is translated into native x86-64 code on your PC, and its graphics run on a Vulkan renderer of our own. You get the original game and the original engine, at the resolutions and frame rates of a modern PC.
+
+## STEAM DECK NOW SUPPORTED
+
+Since 1.2.0 there is a native Linux version: one AppImage for the Steam Deck and desktop Linux, no Proton needed. **On an LCD Deck it runs at about 60 fps in most of the places we measured**, at the Deck's own 1280x800 with the original graphics settings. See [Steam Deck and Linux](#steam-deck-and-linux).
 
 From the maker of [K2XPC](https://github.com/dodoflump/K2XPC), the Killzone 2 port.
 
@@ -10,7 +14,7 @@ The whole campaign has been played through on K3XPC, from the first mission to t
 
 > The download contains nothing of the game: no code, no data, no pictures, no sound. You need your own copy of Killzone 3 and its update. K3XPC never decrypts anything.
 
-**[Download K3XPC 1.1.1](../../releases/latest)** · **[How to set it up (video)](https://youtu.be/4P264OBBNas)** · **[Showcase (video)](https://youtu.be/_-nyrqvrreQ)**
+**[Download K3XPC 1.2.0](../../releases/latest)** · **[How to set it up on Windows (video)](https://youtu.be/4P264OBBNas)** · **[Showcase (video)](https://youtu.be/_-nyrqvrreQ)**
 
 ## Screenshots
 
@@ -46,6 +50,7 @@ K3XPC was optimised from the ground up, for big graphics cards and for handhelds
 | RTX 3080 10 GB, i7-13700KF | 4K | 4K | Highest, with 50 % more draw distance | 120 fps locked |
 | RX 6700 XT, Ryzen 7 5800X3D | 4K | 4K | High | 120 fps locked |
 | RX 6700 XT, Ryzen 7 5800X3D | 1440p | 1440p | Original | 150 to 180 fps, up to 280 to 300 in some scenes |
+| Steam Deck LCD, 15 W (native Linux version) | 1280x800 | Original | Original | 55 to 60 fps, limited to 60 |
 | ROG Ally (Ryzen Z1 Extreme), plugged in at 25 W | 1080p | Original | Original | 60 to 70 fps in heavy fighting |
 | ROG Ally (Ryzen Z1 Extreme), 15 W | 900p | Original | Original | 60 to 70 fps in heavy fighting |
 
@@ -57,7 +62,7 @@ With no frame limit, one busy view in Evacuation Orders on the RTX 3080 and i7-1
 | 3840x2160 | Original | 244 fps | 148 fps |
 | 3840x2160 | 4K | 228 fps | 145 fps |
 
-- **Native code**: the game's main code and its SPU programs are translated ahead of time, once, on your PC.
+- **Native code**: the game's main code and its SPU programs are translated ahead of time, once, on your PC or Steam Deck.
 - **Made for many cores**: the work the PS3 gave its SPUs is spread over your processor's cores.
 - **Post-processing on the graphics card**, where the PS3 used its SPUs.
 - **Shaders are compiled before you play**, so they don't stutter in the middle of a fight.
@@ -108,8 +113,8 @@ Graphics, display and controls are in PC SETTINGS, in the main menu and the paus
 
 ## What you need
 
-- Windows 10 or 11 (64-bit), a graphics card with Vulkan and a current driver, a processor with AVX2 (2013 or newer), about 1.5 GB of free space plus your game files.
-- Your own Killzone 3 disc: **USA (BCUS98234)**, **Europe (BCES01007)** or **Asia (BCAS25008)**, as a folder with PS3_GAME or a decrypted .iso.
+- Windows 10 or 11 (64-bit), a Steam Deck or 64-bit Linux, a graphics card with Vulkan and a current driver, a processor with AVX2 (2013 or newer), about 1.5 GB of free space plus your game files.
+- Your own Killzone 3 disc: **USA (BCUS98234)**, **Europe (BCES01007)** or **Asia (BCAS25008)**, as a folder with PS3_GAME or a decrypted .iso. On Linux it has to be a folder.
 - **Update 1.14**, extracted, with two files decrypted:
 
 | Decrypt this | Save it as |
@@ -119,8 +124,12 @@ Graphics, display and controls are in PC SETTINGS, in the main menu and the paus
 
 K3XPC does not decrypt or install anything. These third-party tools can, from your own files:
 
-- **[PyKG](https://github.com/AphelionWasTaken/PyKG)** extracts the update package (.pkg).
-- **[PS3 Binary Decrypter v3](https://www.mediafire.com/file/5nikimokdx3coqb/PS3_Binary_Decrypterv3.rar/file)** decrypts the two files above and the map packs.
+| | Windows | Steam Deck and Linux |
+|---|---|---|
+| Extract the update package (.pkg) | [PyKG](https://github.com/AphelionWasTaken/PyKG) | [PyKG for Linux](https://github.com/AphelionWasTaken/PyKG/releases/download/v0.1.5/PyKG_Linux.zip) |
+| Decrypt the files | [PS3 Binary Decrypter v3](https://www.mediafire.com/file/5nikimokdx3coqb/PS3_Binary_Decrypterv3.rar/file) | [PS3 Decrypter for SteamOS v2](https://www.mediafire.com/file/47wudyvpmmlk4ej/PS3Decrypter-SteamOSv2.zip/file) |
+
+You can also prepare the files on a Windows PC and copy them to the Deck.
 
 ### Map packs (DLC), optional
 
@@ -131,7 +140,7 @@ Decrypt any of `dlc_1_data_ps3.psarc.edat` to `dlc_3_data_ps3.psarc.edat` and pu
 
 The original game never offered The Junkyard and Tharsis Depot in BOTZONE. K3XPC adds them.
 
-## Setup
+## Setup on Windows
 
 **[Watch the setup guide (video)](https://youtu.be/4P264OBBNas)**, or follow these steps:
 
@@ -142,18 +151,36 @@ The original game never offered The Junkyard and Tharsis Depot in BOTZONE. K3XPC
 
 Windows may say it doesn't know K3XPC ("Windows protected your PC"). It is a new program without a paid signature.
 
+## Steam Deck and Linux
+
+1. In Desktop Mode, download **K3XPC-x86_64.AppImage** from the [latest release](../../releases/latest). Right click it, open Properties, then Permissions, and allow it to run as a program.
+2. Start it once. It makes a folder called **K3XPC** in your Home folder, with **UPDATE AND GAME DATA HERE** inside.
+3. Put the game folder and the update in there, in folders of any name. If they are somewhere else, like an SD card, press **CHOOSE FOLDER**.
+4. Press **BUILD GAME CODE**. It takes about ten minutes on a Steam Deck, once. Keep it plugged in and awake.
+5. Press **ADD TO STEAM** to play it in Game Mode, then **PLAY**.
+
+- **Fills the Deck's 1280x800 screen** (films keep their own shape), with the Deck's own button prompts.
+- **STEADY GRAPHICS CLOCK** stops the Deck from clocking its graphics chip too low in the middle of a fight. You can switch it off on the setup screen.
+- **REMOVE 3D FILMS** frees 16 GB, as on Windows.
+- **CHECK FOR UPDATES** works in Game Mode too.
+- Your saves, settings and the log are in `K3XPC/userdata` in your Home folder.
+
+**How it runs** on an LCD Deck with the original settings and a limit of 60: we measured 20 places in the campaign, and most ran at 59 to 60 fps. The slowest was the start of Icy Incursion, at about 55. Short drops can happen, mostly right after loading.
+
+**On an OLED Deck**, set Steam's frame limit to 60. We haven't been able to try one.
+
 ## Limits
 
 - **No online multiplayer.** BOTZONE works offline.
-- **Windows only.** There is no Linux or Steam Deck version.
+- **On Linux**: no .iso files (copy the files out of them first) and no gyro aiming. Only an LCD Steam Deck has been tested, not the OLED model or other Linux PCs.
 - **PS3 controllers and PlayStation Move** are not supported.
-- **Tested on three PCs**: one with NVIDIA, one with AMD and a ROG Ally. Intel graphics have not been tried.
+- **Tested on four machines**: a PC with NVIDIA, one with AMD, a ROG Ally and a Steam Deck. Intel graphics have not been tried.
 - **The European and Asian versions** have been tested less than the USA one, and their map packs have not been tried.
 - **5.1 and 7.1 sound** is there, but has not been tried on real speakers.
 
 ## Something looks wrong?
 
-Press **F9** while you see it, then [open an issue](../../issues) with the picture from `userdata\bug_reports` and the log `userdata\k3xpc.log`. Please don't post the recording beside it: it contains parts of the game.
+Press **F9** while you see it, then [open an issue](../../issues) with the picture from `userdata\bug_reports` and the log `userdata\k3xpc.log`. On Linux, the `userdata` folder is in `K3XPC` in your Home folder. Please don't post the recording beside it: it contains parts of the game.
 
 ## Source code
 

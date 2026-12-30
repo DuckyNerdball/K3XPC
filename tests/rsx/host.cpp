@@ -6,6 +6,13 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
+#ifndef _WIN32
+void display_frame_done(double) {}
+#include <sys/mman.h>
+#include <unistd.h>
+void winlite_watch_pages(void* base, size_t n); void winlite_pages_are(void* p, size_t n, DWORD protect);
+#endif
+bool display_dead(int) { return false; } // the tests have no screen to follow
 u8* g_mem, * g_video; unsigned short host_io[512];
 void kz_log(const char* f, ...) { static bool quiet = [] { const char* e = getenv("QUIET"); return e && *e == '1'; }(); if (quiet) return; va_list v; va_start(v, f); vfprintf(stderr, f, v); va_end(v); fputc('\n', stderr); }
 [[noreturn]] void kz_fatal(PPUContext*, const char* f, ...) { va_list v; va_start(v, f); fputs("FATAL: ", stderr); vfprintf(stderr, f, v); va_end(v); fputc('\n', stderr); fflush(nullptr); TerminateProcess(GetCurrentProcess(), 3); for (;;); }
@@ -19,12 +26,18 @@ u64 gcm_time_ns() { LARGE_INTEGER f, t; QueryPerformanceFrequency(&f); QueryPerf
 static std::pair<u32, u32> live[] = { { 0xC0000000, 0x0F900000 }, { 0x20000000, 64 << 20 }, { 0xE0000000, 0x40000 } };
 void host_init() {
     // The video memory has two views, as in the game (runtime.cpp, mem_init); KZ_LOCAL_VIEW=0: one
+#ifdef _WIN32
     HMODULE k = GetModuleHandleW(L"kernelbase.dll"); auto alloc2 = (decltype(&VirtualAlloc2))GetProcAddress(k, "VirtualAlloc2"); auto map3 = (decltype(&MapViewOfFile3))GetProcAddress(k, "MapViewOfFile3"); const char* e = getenv("KZ_LOCAL_VIEW");
     if (const u32 at = live[0].first, n = live[0].second; alloc2 && map3 && !(e && *e == '0')) {
         const u64 all = (1ull << 32) + 0x10000; g_mem = (u8*)alloc2(nullptr, nullptr, all, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, nullptr, 0); HANDLE h = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, n, nullptr);
         VirtualFree(g_mem, at, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER); VirtualFree(g_mem + at, n, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER); g_video = (u8*)MapViewOfFile(h, FILE_MAP_ALL_ACCESS, 0, 0, n);
         if (!g_video || !map3(h, nullptr, g_mem + at, 0, n, MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, nullptr, 0) || !alloc2(nullptr, g_mem, at, MEM_RESERVE | MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, nullptr, 0) || !alloc2(nullptr, g_mem + at + n, all - at - n, MEM_RESERVE | MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, nullptr, 0)) kz_fatal(nullptr, "no video memory");
     } else g_mem = (u8*)VirtualAlloc(nullptr, (1ull << 32) + 0x10000, MEM_RESERVE, PAGE_READWRITE);
+#else
+    g_mem = (u8*)VirtualAlloc(nullptr, (1ull << 32) + 0x10000, MEM_RESERVE, PAGE_READWRITE); winlite_watch_pages(g_mem, (1ull << 32) + 0x10000); const char* e = getenv("KZ_LOCAL_VIEW");
+    if (const u32 at = live[0].first, n = live[0].second; !(e && *e == '0')) { const int f = memfd_create("video", MFD_CLOEXEC); if (f < 0 || ftruncate(f, n)) kz_fatal(nullptr, "no video memory");
+        g_video = (u8*)mmap(nullptr, n, PROT_READ | PROT_WRITE, MAP_SHARED, f, 0); if (g_video == MAP_FAILED || mmap(g_mem + at, n, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, f, 0) == MAP_FAILED) kz_fatal(nullptr, "no video memory"); close(f); winlite_pages_are(g_mem + at, n, PAGE_READWRITE); }
+#endif
     for (auto [a, n] : live) if (!(g_video && a == live[0].first) && !VirtualAlloc(g_mem + a, n, MEM_COMMIT, PAGE_READWRITE)) kz_fatal(nullptr, "no memory");
     for (u32 i = 0; i < 512; i++) host_io[i] = i < 64 ? (unsigned short)(0x200 + i) : 0xFFFF;
 }
@@ -54,5 +67,6 @@ std::atomic<bool> in_match{ false }; // port_settings.cpp has it in the game; th
 int gfx_get(int) { return 0; }
 u64 fs_archive_quiet_ms() { return ~0ull; }
 std::filesystem::path fs_dlc(int) { return {}; } // no map packs in the tests
-bool movie_start_films() { return false; } double cpu_late() { return 0; } unsigned long long thread_main_cycles() { return 0; } // for warm.cpp and the long frames of state.cpp
+bool movie_start_films() { return false; } double cpu_late() { return 0; } u64 thread_main_cycles() { return 0; } // for warm.cpp and the long frames of state.cpp
 int stereo_layout() { return 0; } bool kz3_menu_visible() { return false; } bool kz3_in_game() { return false; } // the game's 3D and its pointer
+std::atomic<int> kz_ab{ 0 };

@@ -11,7 +11,9 @@
 #define NOMINMAX
 #include <windows.h>
 #include <atomic>
+#include <cmath>
 #include <cstdlib>
+#include <cstring>
 #if KZ_GAME == 3
 #define HOOK(a) PPU_FUNC(orig_##a); PPU_FUNC(sub_##a)
 constexpr u32 TREE = 0x13B9398, WORKER = 0x13B939C, REBUILDS = 0x1589CE0, IN_USE = 0x1589CDC; // the tree, the worker's thread object (+20: it is to end), "being rebuilt", there is a world
@@ -34,4 +36,16 @@ HOOK(001A92E0) { // (where the tree is kept, ..): frees the old one, builds a ne
     const u32 sp = (u32)ctx.r[1], own = sp - 16, to = (u32)ctx.r[3]; st64(P(sp - 128), sp); st32(P(own), old_tree); ctx.r[1] = sp - 128; ctx.r[3] = own; // a frame of our own holds the word it works on
     orig_001A92E0(ctx, base); ctx.r[1] = sp; st32(P(to), ld32(P(own)));
 }
+// A bolt of the VC21 Boltgun hits whoever fired it (K3XPC's issue 44, confirmed 30 December 2026). A flying bolt (class Spear, table F74530) looks along the way from where its tip was in its last step (+3BC) to where it is now.
+// Whoever fired it (+15C) is left out as long as a time in the bolt lasts (+39C, 0.133 s), which its own steps count down, 0.067 s each. A new bolt stands at the shooter's eye until the physics move it. On the console, 30 frames a second, the
+// physics go before every step of the game. From 60 frames a second on two of them come together, and a bolt's second step, 33 ms after the first one, may come before it has moved at all: the time was over, and the next step looked from the
+// shooter's own head on. Now that time does not run out before the bolt has moved. Tests: KZ_BOLT=0 is as it was; build/boltcase.sh.
+// The place of the last step is kept in the bolt by its own step (+388; +D0 is where it is).
+constexpr u32 BOLT_STEP = 0x777030; static PPUFunc* bolt_step; static float ldf(u32 a) { const u32 v = ld32(P(a)); float f; memcpy(&f, &v, 4); return f; }
+static void bolt(PPUContext& ctx, u8* base) { // (bolt, seconds)
+    const u32 b = (u32)ctx.r[3], left = ld32(P(b + 0x39C)); float way = 0; for (u32 i = 0; i < 12; i += 4) way += fabsf(ldf(b + 0xD0 + i) - ldf(b + 0x388 + i));
+    const bool stands = !ld32(P(b + 0x1F4)) && ldf(b + 0x39C) > 0 && way < .01f; bolt_step(ctx, base);
+    if (stands && ldf(b + 0x39C) <= 0) { st32(P(b + 0x39C), left); static std::atomic<bool> said; if (!said.exchange(true)) kz_log("physics: a bolt has not moved yet, whoever fired it stays left out"); }
+}
+void kz3_physics_init() { if (const char* e = getenv("KZ_BOLT"); e && *e == '0') return; PPUFunc*& f = kz_func_table[(BOLT_STEP - kz_text_begin) / 4]; bolt_step = f; f = bolt; } // only ever called through the object's table
 #endif

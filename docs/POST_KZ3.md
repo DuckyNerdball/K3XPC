@@ -390,3 +390,30 @@ GRAPHICS; `post_process_resolution` 0 (ORIGINAL, the default), 720, 1080, 1440, 
 The effects keep the console's numbers of pixels (640x360 and smaller), so with another shape a pixel there is wider or higher, and glows would be stretched (twice as wide at 32:9). `SHAPE` (constant_id 1 in `post_kz3_fx.comp`): the blurs and the disc of
 depth of field reach over fewer pixels in that direction, as in K2XPC; what the velocity's blur gains (78 / 64) is held. At 16:9 nothing of it is compiled: KZ_POST_CHECK still finds 0 values off in the small picture. MLAA and the last Upsample
 work at the real size. Film grain is as wide as the picture (its texture is stretched with it), as is the vignette.
+
+## With the card's own arithmetic (30 December 2026, Steam Deck)
+
+The programs are checked bit by bit against the SPUs because `post_kz3_fx.comp` makes every sum and product of the console by hand, on integers: an SPU cuts off towards zero in every step, a graphics card rounds to the
+nearest. That costs ten to twenty instructions for one. A Vulkan driver can be asked to cut off as well (VK_KHR_shader_float_controls: RoundingModeRTZ and DenormFlushToZero for 32 bits), and then the card's own
+multiply, add and fma ARE the SPU's. The same source is compiled a second time with `-DNATIVE` (`make.cmake`, `post_kz3_fx_native_comp`):
+
+- `xmul`, `xadd`, `xfma` .. are one instruction. `xrecip` and `xsqrt` start from the card's estimate and walk to the largest number that is not too large, by the sign of what fma leaves over.
+- Vignette, ILR and ILRSharp step through a tile with sums that are cut off, so a pixel's place depends on all steps before it; the shader walked there anew for every pixel (up to 180 steps, 1.5 ms a frame on the Deck for the two
+  vignettes alone). The places never change: `tables()` in `post_kz3_plan.h` makes them once on the processor (0.7 to 6 KB each) and they lie behind the parameters.
+
+Used for MOTION, DOF, CAPTURE, INTEGRATE, VIGNETTE, ILR and ILRSHARP, and only with Mesa's driver for AMD (`vk.cuts`), because only there every result was compared. `KZ_POST_NATIVE=0` switches it off. The integer form is the same SPIR-V, byte for
+byte, as before, and is what Windows runs. If a graph has tiles that `tables()` does not know, that frame is made with the integer form.
+
+Test: `NATIVE=1 gpu_post fx_native.spv mlaa_kz3.spv CAPTURE..` (it also builds for Linux). Every program: 0 values differ from the console; the whole window is the same byte for byte as with the integer form. On the Deck at 1000 MHz, milliseconds:
+
+| | integers | card's own |
+|---|---|---|
+| Vignette (a node) | 0.70 | 0.05 |
+| ILRSharp | 0.49 | 0.03 |
+| ILR | 0.17 | 0.02 |
+| Depth of field | 0.20 | 0.07 |
+| BloomCapture | 0.15 | 0.02 |
+| Motion blur | 0.31 | 0.21 |
+| The whole graph | 5.13 | 2.84 |
+
+MLAA was tried as well: 1.52 -> 1.48 ms, not worth a second form. It waits for memory, not for arithmetic.

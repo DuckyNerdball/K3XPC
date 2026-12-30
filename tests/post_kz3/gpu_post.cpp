@@ -1,5 +1,6 @@
 // Compares Killzone 3's post effects on the GPU (runtime/src/gpu/glsl/post_kz3_fx.comp and mlaa_kz3.comp, driven by runtime/src/gpu/post_kz3_plan.h: the
 // parser, the steps and the command recording the port itself uses) with what the engine's SPU programs computed.
+// NATIVE=1 (environment): FX.spv was made with -DNATIVE (the card's own arithmetic, cut off towards zero: only on cards that can)
 //   gpu_post FX.spv MLAA.spv CAPTURE.. [-v] [-n NODE] [-x X Y] [--time N]
 // CAPTURE: written by KZ_POST_CAPTURE (runtime/src/post.cpp): the memory before the graph and what every node changed. They hold game data: not part of the source.
 // Every node is run alone on the memory as it was before it and its output picture compared; then the whole graph in one go, as in the game.
@@ -28,8 +29,16 @@ typedef uint8_t u8; typedef uint64_t u64;
 
 // ---- guest memory: 4 GB reserved, committed where a capture puts something
 static u8* gm;
+#ifndef _WIN32 // on the Steam Deck: the address space at once, the pages come when they are touched
+#include <sys/mman.h>
+static std::map<u32, bool> have; static bool reserve() { void* p = mmap(nullptr, 1ull << 32, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0); gm = (u8*)p; return p != MAP_FAILED; }
+static void commit(u32 a, u32 n) { for (u64 p = a & ~0xFFFFu; p < (u64)a + n; p += 0x10000) have[(u32)p] = true; }
+static bool known(u32 a) { return have.count(a & ~0xFFFFu) != 0; }
+#else
+static bool reserve() { gm = (u8*)VirtualAlloc(nullptr, 1ull << 32, MEM_RESERVE, PAGE_NOACCESS); return gm != nullptr; }
 static void commit(u32 a, u32 n) { static std::map<u32, bool> have; for (u64 p = a & ~0xFFFFu; p < (u64)a + n; p += 0x10000) if (!have[(u32)p]) { have[(u32)p] = true; if (!VirtualAlloc(gm + p, 0x10000, MEM_COMMIT, PAGE_READWRITE)) { fprintf(stderr, "no memory\n"); exit(2); } } }
 static bool known(u32 a) { MEMORY_BASIC_INFORMATION i; return VirtualQuery(gm + a, &i, sizeof i) && i.State == MEM_COMMIT; }
+#endif
 static u32 rd(u32 a) { if (!known(a)) return 0; const u8* p = gm + a; return (u32)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
 static std::map<u32, int> modules; // image address -> NN of wwsNN (build/post_kz3/modules.txt, written by tools/post_kz3/cap.py from the EBOOT)
 static int module_of(u32 ea) { auto i = modules.find(ea); return i == modules.end() ? -1 : i->second; }
@@ -63,7 +72,7 @@ static void download(std::vector<u8>& mem, u32 lo) { // after submit(): the mirr
 static void fetch() { VkBufferCopy c{ 0, 0, area }; vkCmdCopyBuffer(cb, mirror.b, stage.b, 1, &c); barrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT); }
 
 struct Stat { u64 parts = 0, off = 0, far = 0, high = 0, nodes = 0, outside = 0; u32 worst = 0; double ms = 0; };
-static std::map<std::string, Stat> stats; static bool verbose; static int only = -1, px = -1, py = -1;
+static std::map<std::string, Stat> stats; static bool verbose; static const bool native = getenv("NATIVE") != nullptr; static int only = -1, px = -1, py = -1;
 // the picture at ea (row length ds bytes, w x h pixels of bpp bytes) in got and want, both starting at lo
 static Stat compare(const std::string& name, const std::vector<u8>& got, const std::vector<u8>& want, u32 lo, u32 ea, u32 ds, u32 w, u32 h, u32 bpp, int file, int index, bool list) {
     Stat one; u32 wx = 0, wy = 0, wc = 0, wg = 0, ww = 0; int listed = 0;
@@ -78,7 +87,7 @@ static std::string name_of(const Node& n) { char b[64]; snprintf(b, sizeof b, "%
 
 int main(int argc, char** argv) {
     if (argc < 4) { fprintf(stderr, "usage: gpu_post FX.spv MLAA.spv CAPTURE.. [-v] [-n NODE] [-x X Y] [--time N]\n"); return 1; }
-    gm = (u8*)VirtualAlloc(nullptr, 1ull << 32, MEM_RESERVE, PAGE_NOACCESS); if (!gm) return 2;
+    if (!reserve()) return 2;
     { FILE* f = fopen("build/post_kz3/modules.txt", "r"); if (!f) { fprintf(stderr, "build/post_kz3/modules.txt is missing: run tools/post_kz3/cap.py on a capture once\n"); return 2; } unsigned a; char n[32]; while (fscanf(f, "%x %31s", &a, n) == 2) modules[a] = atoi(n + 3); fclose(f); }
     std::vector<u8> fx = read_file(argv[1]), ml = read_file(argv[2]); std::vector<const char*> files; int reps = 0;
     for (int a = 3; a < argc; a++) { if (!strcmp(argv[a], "-v")) verbose = true; else if (!strcmp(argv[a], "-n") && a + 1 < argc) only = atoi(argv[++a]); else if (!strcmp(argv[a], "-x") && a + 2 < argc) { px = atoi(argv[a + 1]); py = atoi(argv[a + 2]); a += 2; } else if (!strcmp(argv[a], "--time") && a + 1 < argc) reps = atoi(argv[++a]); else files.push_back(argv[a]); }
@@ -89,7 +98,7 @@ int main(int argc, char** argv) {
     vkGetPhysicalDeviceProperties(phys, &props); vkGetPhysicalDeviceMemoryProperties(phys, &memp);
     u32 qn = 0; vkGetPhysicalDeviceQueueFamilyProperties(phys, &qn, nullptr); std::vector<VkQueueFamilyProperties> qf(qn); vkGetPhysicalDeviceQueueFamilyProperties(phys, &qn, qf.data()); u32 qi = 0; for (; qi < qn; qi++) if ((qf[qi].queueFlags & VK_QUEUE_COMPUTE_BIT) && (qf[qi].queueFlags & VK_QUEUE_GRAPHICS_BIT)) break;
     float prio = 1; VkDeviceQueueCreateInfo qci{ VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO }; qci.queueFamilyIndex = qi; qci.queueCount = 1; qci.pQueuePriorities = &prio; VkPhysicalDeviceFeatures feat{}; feat.shaderInt64 = VK_TRUE;
-    VkDeviceCreateInfo dci{ VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO }; dci.queueCreateInfoCount = 1; dci.pQueueCreateInfos = &qci; dci.pEnabledFeatures = &feat; VKC(vkCreateDevice(phys, &dci, nullptr, &dev)); vkGetDeviceQueue(dev, qi, 0, &queue);
+    VkDeviceCreateInfo dci{ VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO }; dci.queueCreateInfoCount = 1; dci.pQueueCreateInfos = &qci; dci.pEnabledFeatures = &feat; const char* const controls = VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME; if (native) { dci.enabledExtensionCount = 1; dci.ppEnabledExtensionNames = &controls; } /* FX.spv made with -DNATIVE */ VKC(vkCreateDevice(phys, &dci, nullptr, &dev)); vkGetDeviceQueue(dev, qi, 0, &queue);
     VkCommandPoolCreateInfo cpo{ VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO }; cpo.queueFamilyIndex = qi; cpo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT; VkCommandPool cpool; VKC(vkCreateCommandPool(dev, &cpo, nullptr, &cpool));
     VkCommandBufferAllocateInfo cai{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO }; cai.commandPool = cpool; cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY; cai.commandBufferCount = 1; VKC(vkAllocateCommandBuffers(dev, &cai, &cb));
     VkFenceCreateInfo fci{ VK_STRUCTURE_TYPE_FENCE_CREATE_INFO }; VKC(vkCreateFence(dev, &fci, nullptr, &fence));
@@ -131,7 +140,7 @@ int main(int argc, char** argv) {
         Plan all; bool whole = true;
         for (size_t k = 0; k < nodes.size();) {
             Plan one; size_t cnt = 1; bool ok = parse(one, nodes[k].node, rd, module_of); if (ok && one.nodes[0].prog == P_TRANSPOSE) for (; cnt < 4 && k + cnt < nodes.size() && ok; cnt++) ok = parse(one, nodes[k + cnt].node, rd, module_of);
-            std::vector<Step> st; std::string why; if (ok) { for (size_t i = 0; i < cnt; i++) parse(all, nodes[k + i].node, rd, module_of); ok = steps(one, base, area / 4, st, why); } else why = one.why;
+            if (ok && native && !tables(one)) { fprintf(stderr, "no table\n"); return 1; } std::vector<Step> st; std::string why; if (ok) { for (size_t i = 0; i < cnt; i++) parse(all, nodes[k + i].node, rd, module_of); ok = steps(one, base, area / 4, st, why); } else why = one.why;
             if (!ok) { if (only < 0 || only == (int)k) printf("  %d.%02d refused: %s\n", nfiles, (int)k, why.c_str()); refused++; whole = false; k += cnt; continue; }
             if (only >= 0 && only != (int)k) { k += cnt; continue; }
             const Node& nd = one.nodes[0]; const std::vector<u8>& want = nodes[k + cnt - 1].after; std::vector<u8> got = nodes[k].before;
@@ -159,7 +168,7 @@ int main(int argc, char** argv) {
             if (n.in[2] && n.prog != P_ZERO) { bool ours = false; for (auto& r : made) ours |= r.hits(n.dst, n.ds * n.h); if (!ours) printf("  %d node %zu (%s) reads its output %08X that no node before it made\n", nfiles, i, name_of(n).c_str(), n.dst); } if (n.pic) { bool ours = false; for (auto& r : made) ours |= r.hits(n.pic, n.pic_size); if (!ours) printf("  %d node %zu reads the picture %08X that no node before it made\n", nfiles, i, n.pic); }
             made.push_back({ n.dst, n.dst + n.ds * n.h }); } }
         if (whole && only < 0) {
-            std::vector<Step> st; std::string why; if (!steps(all, base, area / 4, st, why)) { printf("  %d refused as a whole: %s\n", nfiles, why.c_str()); refused++; }
+            if (native && !tables(all)) { fprintf(stderr, "no table\n"); return 1; } std::vector<Step> st; std::string why; if (!steps(all, base, area / 4, st, why)) { printf("  %d refused as a whole: %s\n", nfiles, why.c_str()); refused++; }
             else { std::vector<u8> got = first; const std::vector<u8>& want = nodes.back().after; u32 waits = 0; for (auto& s : st) waits += s.wait;
                 begin(); upload(first, lo, all); vkCmdResetQueryPool(cb, qp, 0, 2); vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, qp, 0); record(cb, st, 0, st.size(), gpu); vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, qp, 1); fetch(); submit(); download(got, lo);
                 std::vector<double> t; for (int r = 0; r <= reps; r++) { u64 ts[2]; VKC(vkGetQueryPoolResults(dev, qp, 0, 2, 16, ts, 8, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT)); t.push_back((ts[1] - ts[0]) * (double)props.limits.timestampPeriod * 1e-6); if (r < reps) { begin(); upload(first, lo, all); vkCmdResetQueryPool(cb, qp, 0, 2); vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, qp, 0); record(cb, st, 0, st.size(), gpu); vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, qp, 1); submit(); } }
