@@ -89,7 +89,7 @@ int main(int argc, char** argv) {
     if (argc >= 4 && !strcmp(argv[1], "--make-list")) { std::vector<std::filesystem::path> from(argv + 3, argv + argc); const int n = rsx::list_make(argv[2], from); printf("%d pipelines listed, by the hashes of their programs only\n", n); return n < 0; } // for the package
     cpu_count(); // sets the affinity asked for by tests, before there are threads
     // Without arguments: the launcher (the player's copy, the first build, Play); with them: kz2 <EBOOT.elf> [user folder]
-    std::string eboot_path, user_path; const bool direct = argc == 2 && !strcmp(argv[1], "--play"); // the skip-launcher exe
+    std::string eboot_path, user_path; const bool direct = argc == 2 && !strcmp(argv[1], "--play"); // the launcher's DESKTOP SHORTCUT
     if (argc < 2 || direct) {
         DWORD ids[2]; if (GetConsoleProcessList(ids, 2) == 1) ShowWindow(GetConsoleWindow(), SW_HIDE); // started from Explorer: nobody reads this console
         const LaunchChoice c = launcher_run(direct); if (!c.play) return 0;

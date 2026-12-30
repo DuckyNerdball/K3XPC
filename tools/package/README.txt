@@ -18,7 +18,11 @@ Put this folder somewhere you can write to (not Program Files).
 3. The first start builds the game code and has your graphics card's driver compile every shader of the game, on your PC.
    A few minutes, longer on an older PC. THREADS sets how many of your processor's threads it uses: AUTO suits most PCs, fewer leaves
    room for other programs. Each compiler can need 256 MB of memory.
-4. PLAY. "K3XPC Skip Launcher.exe" starts the game directly, once it has been built.
+4. PLAY.
+
+DESKTOP SHORTCUT in the launcher puts a shortcut on your desktop that starts the game straight away, without the launcher. If something is
+missing, it opens the launcher instead. In Steam, add K3XPC.exe and write  --play  in its launch options for the same.
+K3XPC up to 1.1.0 had K3XPC Skip Launcher.exe for this. An old one still works; you can delete it.
 
 After a new graphics driver the first start of the game may take a little longer. CLEAR SHADER CACHE in the launcher has all shaders prepared again.
 

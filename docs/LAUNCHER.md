@@ -1,8 +1,8 @@
 # The launcher and the package (28 December 2026)
 
 What a player gets is a folder `K3XPC` without anything of the game: `K3XPC.exe` starts the launcher, finds the player's own copy, builds the game code from it and has the graphics driver compile every
-shader. It is K2XPC's launcher made over for Killzone 3 1.14: `runtime/src/launcher.cpp` (window), `launcher_data.inc` (finding the copy), `game_build.cpp` (building), `updater.cpp`, `iso.cpp`, `runtime/skip`
-(`K3XPC Skip Launcher.exe`: straight into the game). Left out on purpose: the PS3 controller setup. The map packs are optional (see "Map packs" below).
+shader. It is K2XPC's launcher made over for Killzone 3 1.14: `runtime/src/launcher.cpp` (window), `launcher_data.inc` (finding the copy), `game_build.cpp` (building), `updater.cpp`, `iso.cpp`.
+Left out on purpose: the PS3 controller setup. The map packs are optional (see "Map packs" below).
 
 ## What it looks for
 Folders of any name in `UPDATE AND GAME DATA HERE` (or the one from CHOOSE FOLDER): the disc BCUS98234 (USA), BCES01007 (Europe) or BCAS25008 (Asia; all the same data; a folder with PS3_GAME, or a decrypted .iso), update 1.14 with a decrypted `USRDIR/EBOOT.elf` and both
@@ -70,6 +70,12 @@ This found a gap: **three vertex programs have a forward branch (BRI)**, which w
 
 A second gap: some programs are in the archive more than once with the same code and other names, and only the one found first by any of the reading threads was kept, so a few dozen halves came and went from run to run. All are kept now, in a fixed order: two runs give the same set.
 
+## DESKTOP SHORTCUT: the game without the launcher (29 December 2026)
+A button once everything is ready. It puts "Killzone 3 (K3XPC)" on the desktop, a shortcut to `K3XPC.exe --play` (`make_shortcut`, launcher.cpp; tests: `KZ_SHORTCUT_DIR`). With `--play` K3XPC makes the launcher's checks without a window
+(`launcher_run(true)`); when the copy is ready the game starts at once, otherwise the launcher opens and shows what is missing or still to do.
+Up to 1.1.0 the package held a second program for this, `K3XPC Skip Launcher.exe`. In K2XPC such a program was what scanners flagged (VirusTotal: 4 of 69, the main program 0 of 70), and the package without it 0 of 64; K3XPC went from 1 of 65 (1.0.9) to 0 of 65 without it. Do not bring it back, and do not have K3XPC.exe write one.
+An update leaves an old one in place; it still works.
+
 ## Package
 `bash tools/package/make_package.sh` (toolchain from `get_toolchain.sh`) lays out `build/package/K3XPC` from `build/pkg`. Never in it: `pipelines_known.bin`, `pipelines.bin`, `programs_ahead.bin`, `generated/`.
 **When an update builds the game again** (issue 36): when one byte in `sdk/` or `tools/`, or the compiler, is another one (`stamp_of`, game_build.cpp). That is right for hooks, headers and exports, but the version number in `ppurecomp.exe` alone did it too, up to 1.0.9. So the shipped file is kept in `build/package/recompiler/HASH.exe`,
@@ -82,7 +88,7 @@ An update leaves old files where they are, so the launcher takes the nine script
 ## Tests
 `KZ_LAUNCHER_SHOTS=DIR` draws off-screen, a PNG every two seconds; `KZ_LAUNCHER_KEYS="5:enter,330:esc"` presses keys; `KZ_SDK_ROOT`, `KZ_NO_UPDATE=1`, `KZ_KEEP_BUILD=1`, `KZ_LAUNCHER_COST=1`; for the updater `KZ_UPDATE_LIST`, `KZ_UPDATE_AS`, `KZ_UPDATE_FAIL_AT`.
 
-`build/pkgplay.sh INSTALL RUN` starts an installed package as a player does (Skip Launcher) up to the main menu; `build/cases.py` shows the launcher with a missing update, encrypted files and another game.
+`build/pkgplay.sh INSTALL RUN` starts an installed package without the launcher (`K3XPC.exe --play`) up to the main menu; `build/cases.py` shows the launcher with a missing update, encrypted files and another game.
 - 1.0.2, 29 December 2026: the launcher of 1.0.1 updated itself from the public release (3 of 328 files new, all equal to the zip).
 - 1.0.3, 29 December 2026: the launcher of 1.0.2 updated itself from the public release. The note in the data folder stays the old one: the updater leaves that folder alone.
 

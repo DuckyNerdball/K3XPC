@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""make_source.py [OUT]: the source as it is published (default build/package/source), and K3XPC-source-1.1.0.zip beside it. Refuses game files, generated code, captures and folders of a user."""
+"""make_source.py [OUT]: the source as it is published (default build/package/source), and K3XPC-source-1.1.1.zip beside it. Refuses game files, generated code, captures and folders of a user."""
 import hashlib, os, re, shutil, sys, zipfile
-out = sys.argv[1] if len(sys.argv) > 1 else 'build/package/source'; name = 'K3XPC-source-1.1.0'
+out = sys.argv[1] if len(sys.argv) > 1 else 'build/package/source'; name = 'K3XPC-source-1.1.1'
 top = ['runtime', 'tools', 'tests', 'docs', 'CMakeLists.txt', 'env.sh', '.gitignore', 'README-SOURCE.txt']
 skip = re.compile(r'__pycache__|\.pyc$|\.obj$|^docs/github/|pipelines\.k2x$|game_k3\.order$'); files = []
 for t in top:

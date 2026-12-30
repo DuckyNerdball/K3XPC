@@ -826,3 +826,11 @@ New since then (released in 1.0.7): after 3 s `stuck_told` (vk.cpp) writes for e
 - Now `make_package.sh` keeps the file that was shipped, in `build/package/recompiler`, under the hash of its code, and takes a new one only when that code or its options change (LAUNCHER.md, "Package"). The one kept now is 1.0.9's. `make_zip.py` says after each zip whether the version before leads to a new build, and because of which files.
 - Tried with a pretended 1.0.10 that differs in the version number alone, over an installed public 1.0.9: PLAY at once, the same module and stamp, the game starts to the main menu. With one line more in `hooks.txt` the launcher asks to build.
 - Who is on 1.0.8 or older still builds once.
+
+**K3XPC 1.1.0 is public since 29 December 2026** (commit 2ee0570; the user chose the number, there is no 1.0.10): issue 36, nothing else. Checked with the shipped package: a new install, and a finished 1.0.9 updating itself from the public release: 2 of 284 files new, module and stamp the same, nothing built, the game starts to the main menu.
+
+## DESKTOP SHORTCUT instead of K3XPC Skip Launcher.exe (29 December 2026, built, NOT released, not in play/)
+- As in K2XPC the same night, at the user's wish: LAUNCHER.md, "DESKTOP SHORTCUT". In K2XPC the second program was flagged by 4 of 69 scanners and the package without it by none of 64. For K3XPC the zip of 1.0.9 was 1 of 65 (Bkav Pro); which file in it was not found out. **The new zip is 0 of 65** (scanned by the user on 29 December 2026, Bkav Pro "Undetected"). A release zip is another file (its version number), so it needs a scan of its own.
+- The list of the launcher has ten entries now; from ten on its lines stand a little closer.
+- Tested with `build/package/K3XPC-1.1.0-shortcut.zip` (sha256 9356f6e1..; says 1.1.0 inside): a new install; the public 1.1.0 updated by it (PLAY at once, nothing built); the button writes the shortcut (into a test folder, not the real desktop), it starts the game without the launcher up to the main menu; with the game module missing it opens the launcher; an old Skip Launcher still works. Defender finds nothing.
+- Sources before it: `build/snapshots/src_before_shortcut` (with runtime/skip).

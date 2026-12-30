@@ -6,14 +6,14 @@
 # pipelines_dlc.k3x: the same for the maps of the map packs, used only with a pack (tools/shaders/k3x_minus.py)
 cd "$(dirname "$0")/../.."; B=${1:-build/pkg}; O=${2:-build/package/K3XPC}; die() { echo "make_package: $*"; exit 1; }
 . ./env.sh; [ -f "$B/build.ninja" ] || cmake -S . -B "$B" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang-cl -DK2XPC_PACKAGE=ON -DKZ_PGO_RT=use -DKZ_PGO_GAME=use > /dev/null || exit 1
-ninja -C "$B" kz2 k3xpc_skip ppurecomp > "$B/last.log" 2>&1 || { grep -E "error|FAILED" "$B/last.log"; die "the build failed"; }
+ninja -C "$B" kz2 ppurecomp > "$B/last.log" 2>&1 || { grep -E "error|FAILED" "$B/last.log"; die "the build failed"; }
 TC=build/toolchain; [ -x "$TC/llvm/bin/clang-cl.exe" ] || die "build/toolchain is missing: run tools/package/get_toolchain.sh"
 # The exe and the module call each other's SPU code in a convention that belongs to the compiler's version (preserve_none, runtime/include/kz/spu_context.h)
 [ "$(clang-cl --version | head -1 | grep -o 'version [0-9.]*')" = "$("$TC/llvm/bin/clang-cl.exe" --version | head -1 | grep -o 'version [0-9.]*')" ] || die "the exe's compiler and the package's are different versions: define KZ_SPU_PLAIN_CALLS on both sides"
 [ -e "$O" ] && die "$O is already there: move it away first"
 mkdir -p "$O/sdk/include/kz" "$O/sdk/game" "$O/sdk/lib" "$O/sdk/shaders" "$O/tools" "$O/toolchain" "$O/UPDATE AND GAME DATA HERE" || exit 1
 set -e
-cp "$B/K3XPC.exe" "$B/K3XPC Skip Launcher.exe" "$O/"; cp "$B/K3XPC.lib" "$O/sdk/lib/"
+cp "$B/K3XPC.exe" "$O/"; cp "$B/K3XPC.lib" "$O/sdk/lib/"
 for f in README THIRD_PARTY; do sed 's/$/\r/' tools/package/$f.txt > "$O/$f.txt"; done
 sed 's/\r*$/\r/' tools/package/data_folder_note.txt > "$O/UPDATE AND GAME DATA HERE/READ ME - WHAT GOES HERE.txt"   # the launcher writes the same note when it is missing (launcher_data.inc)
 cp runtime/include/kz/*.h "$O/sdk/include/kz/"
@@ -25,5 +25,5 @@ R=build/package/recompiler; H=$({ cat tools/ppurecomp/*.cpp tools/ppurecomp/*.h 
 if [ -f "$R/$H.exe" ]; then echo "recompiler: as before ($H)"; else cp "$B/ppurecomp.exe" "$R/$H.exe"; echo "recompiler: NEW ($H): the game is built again on every PC after the update"; fi
 cp "$R/$H.exe" "$O/tools/ppurecomp.exe"; cp tools/ppurecomp/hooks.txt "$O/tools/"
 cp -r "$TC/llvm" "$O/toolchain/"
-for f in "$O/K3XPC.exe" "$O/K3XPC Skip Launcher.exe" "$O/tools/ppurecomp.exe"; do grep -aq 'level="asInvoker"' "$f" || die "$f has no manifest"; done
+for f in "$O/K3XPC.exe" "$O/tools/ppurecomp.exe"; do grep -aq 'level="asInvoker"' "$f" || die "$f has no manifest"; done
 du -sm "$O" | cut -f1

@@ -14,6 +14,7 @@
 #include <dwrite.h>
 #include <wincodec.h>
 #include <shobjidl.h>
+#include <shlobj.h>
 #include <shellapi.h>
 #include <xinput.h>
 #include <algorithm>
@@ -55,6 +56,18 @@ bool pick_data_folder(HWND owner) {
 
 // ---- the page
 constexpr float W = 1280, H = 720;
+// DESKTOP SHORTCUT: a shortcut on the desktop to K3XPC.exe --play, which starts the game without showing the launcher. Only when the player asks for it; pressed again it is written anew (after the folder was moved).
+// It stands for K3XPC Skip Launcher.exe of up to 1.1.0, a second program of the kind that virus scanners took for a trojan in K2XPC. Returns what to tell the player. Tests: KZ_SHORTCUT_DIR=folder instead of the desktop
+std::string make_shortcut() {
+    fs::path dir; if (const wchar_t* e = _wgetenv(L"KZ_SHORTCUT_DIR")) dir = e; else { wchar_t* d = nullptr; if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Desktop, 0, nullptr, &d))) dir = d; CoTaskMemFree(d); }
+    std::wstring self(32768, L'\0'); self.resize(GetModuleFileNameW(nullptr, self.data(), (DWORD)self.size())); const fs::path file = dir / L"Killzone 3 (K3XPC).lnk";
+    IShellLinkW* l = nullptr; IPersistFile* f = nullptr; HRESULT h = dir.empty() ? E_FAIL : CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&l));
+    if (SUCCEEDED(h)) h = l->SetPath(self.c_str()); if (SUCCEEDED(h)) h = l->SetArguments(L"--play"); if (SUCCEEDED(h)) h = l->SetWorkingDirectory(fs::path(self).parent_path().c_str());
+    if (SUCCEEDED(h)) l->SetDescription(L"Starts the game without the K3XPC launcher"); if (SUCCEEDED(h)) h = l->QueryInterface(IID_PPV_ARGS(&f)); if (SUCCEEDED(h)) h = f->Save(file.c_str(), TRUE);
+    if (f) f->Release(); if (l) l->Release(); kz_log("launcher: shortcut %ls: %08lX", file.c_str(), (unsigned long)h);
+    return SUCCEEDED(h) ? "Shortcut \"Killzone 3 (K3XPC)\" is on your desktop. It starts the game without the launcher. Start K3XPC.exe to see the launcher again." : "The shortcut could not be put on your desktop.";
+}
+
 struct Button { std::wstring label; std::function<void()> act; D2D1_RECT_F r{}; bool news = false; }; // news: UPDATE TO ..
 constexpr uint32_t RED = 0xFF3A28, DIM = 0xB3281C, HOT = 0xFFF3CC, AMBER = 0xFFB347, TEXT = 0xF6E2D6, BAD = 0xFF8C76; // the hologram: red, its darker parts, what glows, labels, texts, what is wrong
 
@@ -212,7 +225,7 @@ struct Ui {
         auto rescan = [] { check(); }; auto choose = [&] { add(L"CHOOSE FOLDER", [this] { if (pick_data_folder(hwnd)) check(); }); }; auto data_buttons = [&] { add(L"OPEN DATA FOLDER", open_data); choose(); add(L"SCAN AGAIN", rescan); };
         auto films = [&] { uint64_t n; { std::lock_guard g(info_lock); n = info.films.bytes; } if (n) add(L"REMOVE 3D FILMS (" + gb(n, 0) + L")", [this] { films_ask = true; films_said.clear(); }); };
         switch (s) {
-        case Status::ready: add(L"PLAY", [this] { std::lock_guard g(info_lock); choice = ready_choice(); quit = true; }); add(L"OPEN DATA FOLDER", open_data); choose(); add(L"SAVES", [] { std::error_code ec; fs::create_directories(root / "userdata", ec); ShellExecuteW(nullptr, L"open", (root / "userdata").c_str(), nullptr, nullptr, SW_SHOWNORMAL); }); add(L"REBUILD", [this] { start_build(); }); add(L"CLEAR SHADER CACHE", [this] { game_shaders_clear(root / "game", root / "userdata/gpu"); std::lock_guard g(info_lock); info.status = Status::needs_shaders; }); films(); break;
+        case Status::ready: add(L"PLAY", [this] { std::lock_guard g(info_lock); choice = ready_choice(); quit = true; }); add(L"OPEN DATA FOLDER", open_data); choose(); add(L"SAVES", [] { std::error_code ec; fs::create_directories(root / "userdata", ec); ShellExecuteW(nullptr, L"open", (root / "userdata").c_str(), nullptr, nullptr, SW_SHOWNORMAL); }); add(L"DESKTOP SHORTCUT", [] { const std::string said = make_shortcut(); std::lock_guard g(info_lock); info.note = said; }); add(L"REBUILD", [this] { start_build(); }); add(L"CLEAR SHADER CACHE", [this] { game_shaders_clear(root / "game", root / "userdata/gpu"); std::lock_guard g(info_lock); info.status = Status::needs_shaders; }); films(); break;
         case Status::needs_build: add(L"BUILD GAME CODE", [this] { start_build(); }); threads(); add(L"OPEN DATA FOLDER", open_data); choose(); films(); break;
         case Status::needs_shaders: add(L"PREPARE SHADERS", [this] { start_build(true); }); threads(); add(L"OPEN DATA FOLDER", open_data); choose(); break;
         case Status::build_failed: add(L"TRY AGAIN", [this] { start_build(); }); threads(); add(L"OPEN DATA FOLDER", open_data); choose(); break;
@@ -282,7 +295,7 @@ struct Ui {
         if (!own_version.empty()) { uint32_t vc = 0xE9A08C; std::wstring v = L"VERSION " + own_version; if (us == UpdateState::newest) { v += L"  \x2713  UP TO DATE"; vc = HOT; } else if (us == UpdateState::unknown && asked) { const std::string why = updater.error(); v += why.empty() ? L"  \x00B7  GITHUB COULD NOT BE REACHED" : L"  \x00B7  " + wide(why); vc = AMBER; }
             const float w = measure(v, f_sub, 2000).width; text(v, f_sub, { W - 65 - w, ty + 38, W - 40, ty + 60 }, vc); }
         // the list: what there is to do. The chosen entry glows; its brackets move and are drawn every frame
-        const float mx = 64, mw = 356, mh = 46; float my = std::max(150.f, 372 - buttons.size() * (mh + 5) / 2); if (buttons.size() < 5) my = 262; const float list_top = my;
+        const float mx = 64, mw = 356, mh = std::min(46.f, 486.f / std::max<size_t>(buttons.size(), 1) - 5); float my = std::max(150.f, 372 - buttons.size() * (mh + 5) / 2); if (buttons.size() < 5) my = 262; const float list_top = my;
         for (size_t k = 0; k < buttons.size(); k++) { Button& b = buttons[k]; b.r = { mx, my, mx + mw, my + mh }; my += mh + 5; const D2D1_RECT_F tr{ b.r.left + 26, b.r.top + 8, b.r.right - 8, b.r.bottom }; const bool on = (int)k == focus;
             if (on) glow_text(fit(b.label, f_menu, mw - 34), f_menu, tr, HOT); else { line({ b.r.left + 6, b.r.top + 8 }, { b.r.left + 6, b.r.bottom - 8 }, b.news ? AMBER : RED, .75f, 2); if (b.news) glow_text(fit(b.label, f_menu, mw - 34), f_menu, tr, AMBER, 0xFF7A12, .7f); else text(fit(b.label, f_menu, mw - 34), f_menu, tr, RED); } }
         for (float y = list_top - 14; y < my + 10; y += 9) line({ mx - 22, y }, { mx - ((int)((y - list_top + 14) / 9) % 5 ? 17.f : 11.f), y }, RED, .40f);
@@ -429,7 +442,7 @@ static LaunchChoice run_page(bool checked = false) {
     }
     if (shots.empty()) ShowWindow(u.hwnd, SW_SHOWNORMAL);
     double next_shot = 1.0; int shot_n = 0;
-    Updater::tidy(root); look_for_update(); ensure_data_folder(); if (!checked) check(); // checked: the skip-launcher start already looked, and found something to show
+    Updater::tidy(root); look_for_update(); ensure_data_folder(); if (!checked) check(); // checked: a start with --play already looked, and found something to show
     while (!u.quit) {
         MSG m; while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); }
         if (u.quit || !u.rt) break;
@@ -452,10 +465,10 @@ static LaunchChoice run_page(bool checked = false) {
 
 LaunchChoice launcher_run(bool direct) {
     root = game_install_root(); config_file = root / "k3xpc.cfg"; load_folder();
-    if (direct) { // the skip-launcher exe: the same checks without a window; when all is ready the game starts at once, else the launcher shows what is missing
+    if (direct) { // --play, the DESKTOP SHORTCUT: the same checks without a window; when all is ready the game starts at once, else the launcher shows what is missing
         ensure_data_folder(); check();
         for (;;) { { std::lock_guard g(info_lock); if (info.status != Status::checking && info.status != Status::combining) { if (info.status == Status::ready) return ready_choice(); break; } } Sleep(10); }
-        kz_log("launcher: skip-launcher start, but not ready: the launcher shows why");
+        kz_log("launcher: started with --play, but not ready: the launcher shows why");
     }
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);

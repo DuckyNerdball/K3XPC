@@ -55,5 +55,5 @@ Scrapyard 2, The Reckoning 2, Interception 1. `KZ_GAME_ORDER` (functions in the 
 Comparing builds: `build/exeab.sh` (checkpoint) and `build/secab.sh` (any section), by turns. A run cut off by a time limit leaves its game running, and the next one in the same folder is then slow: `build/killmine.sh` first.
 
 ## The package (K3XPC, 28 December 2026)
-`bash tools/package/make_package.sh` builds `build/pkg` (`-DK2XPC_PACKAGE=ON`: K3XPC.exe, K3XPC Skip Launcher.exe, ppurecomp.exe) and lays out `build/package/K3XPC`; `python tools/package/make_zip.py` checks it for game data and makes `build/package/K3XPC-1.0.1.zip`.
+`bash tools/package/make_package.sh` builds `build/pkg` (`-DK2XPC_PACKAGE=ON`: K3XPC.exe, ppurecomp.exe) and lays out `build/package/K3XPC`; `python tools/package/make_zip.py` checks it for game data and makes `build/package/K3XPC-1.0.1.zip`.
 The version is in `runtime/res/*.rc`. After new pipelines have been met in play: `kz2 --make-list runtime/game/shaders/pipelines.k3x play/pipelines_known.bin play/userdata/gpu/pipelines.bin` first (LAUNCHER.md).
