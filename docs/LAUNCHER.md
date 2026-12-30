@@ -41,6 +41,7 @@ What comes out is the same, byte for byte: all 792 objects, `k3xpc_game.dll`, `p
 - **At the same time.** The PPU and SPU recompilers run side by side, compiling begins with the PPU files while the SPU ones are still being written, and the game's archive is read for its shader programs meanwhile (`--read-shaders`). Not with
   THREADS set below the PC's own, nor with less than 3 GB free: then one after the other, as before.
 - **The SPU recompiler** compared the texts of its expressions; now it compares the expressions (`pairs.py`, `before`; 320,000 random pairs in `tests/spurecomp/test_before.py`) and takes at most 8 workers: 9.6 to 6.5 s.
+- **The SPU recompiler is a program of our own** since 29 December 2026 (SPU.md, "Two forms"), part of `ppurecomp.exe`: 0.6 s where the scripts took 6.5. What it writes is the same, byte for byte.
 - **`spu_ops.h` is compiled once** and shared by the 337 SPU files, as `ppu_funcs.h` was for the PPU files: a seventh less for them.
 - Tried and left out, no gain: warnings off (`-w`), the segment heap for clang. A clang of our own, trained on this code, would be an unknown unsigned program on players' PCs: false virus alarms.
 
@@ -72,7 +73,8 @@ A second gap: some programs are in the archive more than once with the same code
 ## Package
 `bash tools/package/make_package.sh` (toolchain from `get_toolchain.sh`) lays out `build/package/K3XPC` from `build/pkg`. Never in it: `pipelines_known.bin`, `pipelines.bin`, `programs_ahead.bin`, `generated/`.
 **False virus alarms** (K2XPC 1.1.2 had one, `Wacatac.B!ml`, a guess of a learning model): what honest means can do is done. Every program of ours has version details and a manifest (never administrator rights), nothing is packed or hidden,
-scripts that are not needed are not there. Defender finds nothing in the folder or the zip. Without a paid signature nobody can promise that a model never guesses wrong; such an alarm is reported at microsoft.com/wdsi/filesubmission.
+and since 1.0.9 there is no script and no Python in it (`make_zip.py` refuses scripts): 1.0.7 was `Script/Sabsik.EN.A!ml` and `Script/Wacatac.H!ml` to a player's Defender (issue 2), and nine scripts beside an interpreter were the only thing of that kind there. **That they were the cause is not proven.**
+An update leaves old files where they are, so the launcher takes the nine scripts and the files of Python's package away by name (`old_scripts`, updater.cpp), before it looks whether the game has to be built. Defender finds nothing in the folder or the zip. Without a paid signature nobody can promise that a model never guesses wrong; such an alarm is reported at microsoft.com/wdsi/filesubmission.
 
 ## Tests
 `KZ_LAUNCHER_SHOTS=DIR` draws off-screen, a PNG every two seconds; `KZ_LAUNCHER_KEYS="5:enter,330:esc"` presses keys; `KZ_SDK_ROOT`, `KZ_NO_UPDATE=1`, `KZ_KEEP_BUILD=1`, `KZ_LAUNCHER_COST=1`; for the updater `KZ_UPDATE_LIST`, `KZ_UPDATE_AS`, `KZ_UPDATE_FAIL_AT`.
@@ -92,3 +94,4 @@ Tests: `build/films3d_test.cpp` (24 checks on made-up folders). Test the button 
 - 1.0.5, 29 December 2026: the launcher of 1.0.4 updated itself from the public release.
 - 1.0.6, 29 December 2026: the launcher of 1.0.5 updated itself from the public release.
 - 1.0.7, 29 December 2026: the launcher of 1.0.6 updated itself from the public release.
+- 1.0.8, 29 December 2026: the launcher of 1.0.7 updated itself from the public release.

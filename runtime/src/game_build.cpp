@@ -23,7 +23,7 @@
 namespace fs = std::filesystem;
 
 namespace {
-constexpr char CLANG[] = "toolchain/llvm/bin/clang-cl.exe", LINKER[] = "toolchain/llvm/bin/lld-link.exe", PYTHON[] = "toolchain/python/python.exe", RECOMPILER[] = "tools/ppurecomp.exe", MODULE[] = KZ_GAME_MODULE_FILE, MODULE_DEF[] = "sdk/game/k3xpc_game.def", PROFILE[] = "sdk/game_k3.profdata";
+constexpr char CLANG[] = "toolchain/llvm/bin/clang-cl.exe", LINKER[] = "toolchain/llvm/bin/lld-link.exe", RECOMPILER[] = "tools/ppurecomp.exe", MODULE[] = KZ_GAME_MODULE_FILE, MODULE_DEF[] = "sdk/game/k3xpc_game.def", PROFILE[] = "sdk/game_k3.profdata";
 // SHA-256 with the system's provider
 struct Sha256 {
     BCRYPT_ALG_HANDLE alg = nullptr; BCRYPT_HASH_HANDLE h = nullptr;
@@ -54,7 +54,7 @@ int run(const std::wstring& cmd, const fs::path& log, const fs::path& dir = {}, 
     PROCESS_INFORMATION pi{}; std::wstring c = cmd;
     const BOOL ok = CreateProcessW(nullptr, c.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS | (stop ? CREATE_SUSPENDED : 0), nullptr, dir.empty() ? nullptr : dir.c_str(), &si, &pi);
     CloseHandle(out); if (!ok) return -1;
-    HANDLE all = nullptr; if (stop) { if ((all = CreateJobObjectW(nullptr, nullptr))) AssignProcessToJobObject(all, pi.hProcess); ResumeThread(pi.hThread); } // so that CANCEL also ends the programs this one starts (the SPU recompiler's workers)
+    HANDLE all = nullptr; if (stop) { if ((all = CreateJobObjectW(nullptr, nullptr))) AssignProcessToJobObject(all, pi.hProcess); ResumeThread(pi.hThread); } // so that CANCEL also ends the programs this one starts
     while (WaitForSingleObject(pi.hProcess, stop ? 200 : INFINITE) == WAIT_TIMEOUT) if (stop()) { if (all) TerminateJobObject(all, 1); TerminateProcess(pi.hProcess, 1); } if (all) CloseHandle(all); DWORD code = 1; GetExitCodeProcess(pi.hProcess, &code); CloseHandle(pi.hThread); CloseHandle(pi.hProcess); return (int)code; // stop: CANCEL
 }
 // The same, reading the last "prepared N of M" of its output meanwhile
@@ -188,9 +188,8 @@ bool game_build_run(GameBuild& b) {
     case EbootState::ok: break;
     }
     wchar_t self_path[MAX_PATH]; GetModuleFileNameW(nullptr, self_path, MAX_PATH); const fs::path implib = T / "sdk/lib" / (fs::path(self_path).stem().wstring() + L".lib"); // the exe's own: the module imports from it by name
-    for (const fs::path& p : { T / RECOMPILER, T / "tools/hooks.txt", T / "tools/spurecomp/spurecomp.py", T / CLANG, T / LINKER, implib, T / MODULE_DEF, T / PROFILE, T / "sdk/shaders/pipelines.k3x" })
+    for (const fs::path& p : { T / RECOMPILER, T / "tools/hooks.txt", T / CLANG, T / LINKER, implib, T / MODULE_DEF, T / PROFILE, T / "sdk/shaders/pipelines.k3x" })
         if (!fs::exists(p)) return fail("this K3XPC is incomplete: " + p.string() + " is missing");
-    fs::path python = T / PYTHON; if (const wchar_t* e = _wgetenv(L"KZ_PYTHON")) python = e;
     std::error_code ec; fs::remove_all(work, ec); fs::create_directories(work / "ppu"); fs::create_directories(work / "spu"); fs::create_directories(work / "obj");
     const fs::path ppu = work / "ppu", spu = work / "spu", obj = work / "obj";
     // The game's archive, checked before the long build: the shaders come from it at the end
@@ -239,7 +238,7 @@ bool game_build_run(GameBuild& b) {
         { std::ofstream(work / "spu_pch.cpp") << "#include \"kz/spu_ops.h\"\n"; }
         if (int r = run(q(T / CLANG) + spu_flags + L" -Yckz/spu_ops.h -Fp" + q(spu_pch) + L" -c " + q(work / "spu_pch.cpp") + L" /Fo" + q(work / "spu_pch.obj"), work / "spu_pch.log", {}, stop); r) { broken("compiling spu_ops.h failed (" + std::to_string(r) + "):\n" + tail(work / "spu_pch.log")); return false; }
         // 8 at most: more are not faster, and take the processor from the compilers
-        if (int r = run(q(python) + L" -E -s " + q(T / "tools/spurecomp/spurecomp.py") + L" " + q(b.eboot) + L" " + q(spu) + L" --jobs " + std::to_wstring(std::min(workers, 8u)), work / "spurecomp.log", {}, stop); r) { broken(r < 0 ? "Python cannot be started: " + python.string() : "the SPU recompiler failed (" + std::to_string(r) + "):\n" + tail(work / "spurecomp.log")); return false; }
+        if (int r = run(q(T / RECOMPILER) + L" --spu " + q(b.eboot) + L" " + q(spu) + L" --jobs " + std::to_wstring(std::min(workers, 8u)), work / "spurecomp.log", {}, stop); r) { broken("the SPU recompiler failed (" + std::to_string(r) + "):\n" + tail(work / "spurecomp.log")); return false; }
         std::vector<Unit> u; spu_units(u); if (u.size() < 50) { broken("the SPU recompiler wrote too little (" + std::to_string(u.size()) + " files)"); return false; }
         u.push_back({ T / "sdk/game/game_module.cpp", &ppu_flags, 0, obj / "game_module.obj" });
         u.push_back({ T / "sdk/game/fltused.cpp", &ppu_flags, 0, obj / "fltused.obj" });

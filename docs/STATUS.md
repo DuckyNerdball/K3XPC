@@ -807,3 +807,14 @@ New since then (released in 1.0.7): after 3 s `stuck_told` (vk.cpp) writes for e
 - Frames, old against new: Evacuation Orders 2 UNCAPPED 408.0 and 408.2 against 406.3 and 411.4 (with the semaphore 411.5; 1.0.6: 410.6), Scrapyard 2 299.0 against 299.2, 4K with 120: 119.9 each.
 - The rare message of the checking layer at the first pause ("SATURATION", above) came a third time, in one of these runs.
 - Backups: play/ `play_before_issue35`, vk.cpp `src_before_issue35`.
+
+**K3XPC 1.0.8 Hotfix is public since 29 December 2026** (commit 5addb7e): issue 35. Checked with the shipped package: a new install, 1.0.7 updated to 1.0.8 (the game is built again, both to the end), Evacuation Orders 2 with the fence and with the semaphore, and the launcher of 1.0.7 updating itself from the public release.
+
+## The SPU recompiler without Python (29 December 2026, released in 1.0.9, not in play/)
+- A player's Defender took the zip of 1.0.7 for `Script/Sabsik.EN.A!ml` and `Script/Wacatac.H!ml` (issue 2). The package held nine Python scripts of ours and Python itself. Now the SPU recompiler is C++ in `ppurecomp.exe` (`--spu`; SPU.md, "Two forms"), and the package has no script and no Python: 64 instead of 75 MB, unpacked 164 instead of 185.
+- **That the scripts were the cause is not proven**; 1.0.7, 1.0.8 and this one all scan clean here (definitions 1.469.20.0).
+- What it writes is the same, byte for byte: Killzone 3 and Killzone 2 1.00 and 1.29 with 27 sets of options, with the package's own exe too, and from a folder with Japanese letters. `k3xpc_game.dll` built by 1.0.8 and by the new package: the same, apart from the times in it. `tests/spurecomp/same.sh` compares the two at any time.
+- An update takes the scripts and Python's files away by name (`old_scripts`, updater.cpp). Tried on a finished 1.0.8: 52 files gone, two files of the player's own in those folders kept, the game built again. **The launcher updating itself to it is not tried**: that needs a release (`build/selfup.py`).
+- A new install, the same in a folder with Japanese and accented letters, and 1.0.8 updated: all three build the game to the end; the new install starts to the main menu.
+- The next update builds the game again on every PC once, as every new `ppurecomp.exe` does (issue 36).
+- `build/package/K3XPC-1.0.9.zip` (sha256 6f6ceb77..) and `K3XPC-source-1.0.9.zip` were made the same night: scanned, a new install built and started to the main menu. VirusTotal: 1 of 65 (Bkav Pro, `W32.Malware.754B2B97`), Microsoft finds nothing; 1.0.1, which had the scripts, was 1 of 66 with Bkav alone too, so this proves nothing about the Defender alarms.

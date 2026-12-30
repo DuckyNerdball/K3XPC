@@ -2,6 +2,7 @@
 // usage: ppurecomp <eboot.elf> <outdir> [hooks.txt] [--jobs N]     N threads, all of them without it; the output is the same
 //        ppurecomp --words <eboot.elf> <out.txt>     distinct reachable instruction words: word, count, first address
 //        ppurecomp --snippets <in.txt> <out.cpp>     translate loose instruction sequences for tests/ppu
+//        ppurecomp --spu <eboot.elf> <outdir> [program ...] [--jobs N]     the SPU programs inside it: tools/spurecomp, docs/SPU.md
 #include "emit.h"
 #include "regs.h"
 #include <filesystem>
@@ -134,7 +135,9 @@ static int snippets(const char* in, const char* outp) {
     return unhandled.empty() ? 0 : 1;
 }
 
+namespace spu { int main(int argc, char** argv); }
 int main(int argc, char** argv) {
+    if (argc > 1 && std::string(argv[1]) == "--spu") return spu::main(argc - 1, argv + 1);
     jobs = std::max(1u, std::thread::hardware_concurrency());
     if (argc > 2 && std::string(argv[argc - 2]) == "--jobs") { jobs = (unsigned)std::max(1, atoi(argv[argc - 1])); argc -= 2; }
     const std::string mode = argc == 4 ? argv[1] : "";

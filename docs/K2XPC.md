@@ -108,6 +108,7 @@ the log went to `userdata/k2xpc.log`, the first launch built the game code and s
     tools/ppurecomp.exe, hooks.txt                      tools/spurecomp/spurecomp.py, spu_isa.py, programs.py, analyze.py
     toolchain/llvm/bin/clang-cl.exe, lld-link.exe       toolchain/llvm/lib/clang/19/include    toolchain/llvm/LICENSE.TXT
     sdk/shaders/pipelines.k2x     tools/shaders/prepare.py, extract.py, sho.py    tools/psarc/psarc.py
+    (K3XPC has neither the scripts nor Python since 1.0.9: LAUNCHER.md, "False virus alarms")
     toolchain/python/             Python's embeddable package, whole (python.exe, python312.zip, its modules, LICENSE.txt)
     THIRD_PARTY.txt               what of others is included, and where its licence is
     game/                         written on first launch

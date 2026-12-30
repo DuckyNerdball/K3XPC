@@ -181,8 +181,17 @@ bool Updater::install(const fs::path& root) {
     std::string say = "\xEF\xBB\xBF" "What changed: K3XPC " + own + " -> " + version + "\n\n\n" + notes; std::string crlf; for (char c : say) { if (c == '\r') continue; if (c == '\n') crlf += '\r'; crlf += c; } write_all(root / "what changed.txt", crlf.data(), crlf.size());
     fs::remove_all(fresh, ec); kz_log("update: %zu of %zu files were new; version %s is in place", todo.size(), files.size(), version.c_str()); state = UpdateState::done; return true;
 }
+// Up to 1.0.8 the SPU recompiler was a set of Python scripts, and Python came with K3XPC. An update puts files in place and takes none away, so these stay behind. They go here, by name; whatever else is in those
+// folders stays, and with it the folder. Only where K3XPC is installed, never in its source.
+static void old_scripts(const fs::path& root) {
+    std::error_code ec; const fs::path s = root / "tools/spurecomp", p = root / "toolchain/python"; if ((!fs::exists(s, ec) && !fs::exists(p, ec)) || !fs::exists(root / "tools/ppurecomp.exe", ec) || !fs::exists(root / "toolchain/llvm/bin/clang-cl.exe", ec) || fs::exists(root / "CMakeLists.txt", ec)) return; unsigned gone = 0;
+    for (const char* n : { "spurecomp", "regflow", "scalar", "demand", "pairs", "floatrun", "spu_isa", "programs", "analyze" }) { gone += fs::remove(s / (std::string(n) + ".py"), ec); gone += fs::remove(s / "__pycache__" / (std::string(n) + ".cpython-312.pyc"), ec); }
+    for (const char* n : { "LICENSE.txt", "_asyncio.pyd", "_bz2.pyd", "_ctypes.pyd", "_decimal.pyd", "_elementtree.pyd", "_hashlib.pyd", "_lzma.pyd", "_msi.pyd", "_multiprocessing.pyd", "_overlapped.pyd", "_queue.pyd", "_socket.pyd", "_sqlite3.pyd", "_ssl.pyd", "_uuid.pyd", "_wmi.pyd", "_zoneinfo.pyd",
+        "libcrypto-3.dll", "libffi-8.dll", "libssl-3.dll", "pyexpat.pyd", "python.cat", "python.exe", "python3.dll", "python312._pth", "python312.dll", "python312.zip", "pythonw.exe", "select.pyd", "sqlite3.dll", "unicodedata.pyd", "vcruntime140.dll", "vcruntime140_1.dll", "winsound.pyd" }) gone += fs::remove(p / n, ec);
+    for (const fs::path& d : { s / "__pycache__", s, p }) fs::remove(d, ec); if (gone) kz_log("update: %u files of older versions that are not needed any more are gone (Python and its scripts)", gone); // (a folder that is not empty stays)
+}
 void Updater::tidy(const fs::path& root) {
-    std::error_code ec; const fs::path tmp = root / "update.tmp", old = tmp / "old"; if (!fs::exists(tmp, ec)) return;
+    old_scripts(root); std::error_code ec; const fs::path tmp = root / "update.tmp", old = tmp / "old"; if (!fs::exists(tmp, ec)) return;
     if (fs::exists(old, ec)) for (fs::recursive_directory_iterator i(old, ec), end; !ec && i != end; i.increment(ec)) { std::error_code e; if (!i->is_regular_file(e)) continue; const fs::path f = i->path().lexically_relative(old); // an update cut short (the power went): what it took away and did not replace goes back
         if (!fs::exists(root / f, e)) { fs::create_directories((root / f).parent_path(), e); if (move_file(i->path(), root / f)) kz_log("update: %ls was missing and is back", f.c_str()); else return; } }
     std::thread([tmp] { for (int i = 0; i < 30; i++) { std::error_code e; fs::remove_all(tmp, e); if (!fs::exists(tmp, e)) return; Sleep(1000); } }).detach(); // the version before may take a moment to end

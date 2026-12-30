@@ -2,9 +2,8 @@
 // the bundled clang compiles the result and lld links it against the exe. Nothing of the game is in what K3XPC ships.
 // The install folder holds what it needs (docs/K3XPC.md):
 //   sdk/include/kz/*.h  sdk/game/*.cpp, k3xpc_game.def  sdk/game_k3.profdata  sdk/lib/K3XPC.lib    the runtime's side; which paths of the game's code run often (counts, no code)
-//   tools/ppurecomp.exe  tools/hooks.txt  tools/spurecomp/*.py               the recompilers
+//   tools/ppurecomp.exe  tools/hooks.txt                                    both recompilers: the main program, and with --spu the SPU programs
 //   toolchain/llvm/bin/clang-cl.exe, lld-link.exe, lib/clang/*/include      the compiler
-//   toolchain/python/python.exe                                             for the SPU recompiler (KZ_PYTHON names another)
 //   sdk/shaders/pipelines.k3x                                               the shaders: render states and program hashes, no code
 #pragma once
 #include <atomic>

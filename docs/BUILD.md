@@ -3,7 +3,7 @@
 ## From this source to K3XPC.exe (Windows, Git Bash, in the folder with CMakeLists.txt)
 Needs Visual Studio 2022 Build Tools with the clang-cl (19.1.5), CMake and Windows SDK components, the Vulkan SDK (`VULKAN_SDK`, or C:/VulkanSDK/1.4.363.0) and Python 3. `env.sh` holds the versions and folders of the compiler: change them there if yours differ.
 
-    bash tools/package/get_toolchain.sh     # downloads and checks the compiler and Python that go into the package (build/toolchain)
+    bash tools/package/get_toolchain.sh     # downloads and checks the compiler that goes into the package (build/toolchain)
     bash tools/package/make_package.sh      # builds K3XPC.exe and lays out build/package/K3XPC
     python tools/package/make_zip.py        # the same as one zip
 
@@ -16,8 +16,9 @@ Needs VS 2022 BuildTools with the clang-cl, CMake and Windows SDK components, pl
 
     . ./env.sh
     mkdir -p build/tools
-    clang-cl -nologo -std:c++20 -O2 -EHsc -D_CRT_SECURE_NO_WARNINGS tools/ppurecomp/main.cpp tools/ppurecomp/emit.cpp tools/ppurecomp/regs.cpp -Febuild/tools/ppurecomp.exe -Fobuild/tools/
+    clang-cl -nologo -std:c++20 -O2 -EHsc -D_CRT_SECURE_NO_WARNINGS tools/ppurecomp/main.cpp tools/ppurecomp/emit.cpp tools/ppurecomp/regs.cpp tools/spurecomp/spu_*.cpp -Febuild/tools/ppurecomp.exe -Fobuild/tools/
     ./build/tools/ppurecomp.exe "../Killzone 2  BCES00081/PS3_GAME/USRDIR/EBOOT.elf" generated/ppu tools/ppurecomp/hooks.txt
+    ./build/tools/ppurecomp.exe --spu "../Killzone 2  BCES00081/PS3_GAME/USRDIR/EBOOT.elf" generated/spu
     python tools/nidgen.py generated/ppu/ppu_table.cpp tools/names.txt runtime/src/nid_names.inc
     cmake -S . -B build/rel -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang-cl
     bash run.sh

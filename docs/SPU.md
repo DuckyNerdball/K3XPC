@@ -5,10 +5,15 @@
 
 | Run | What |
 |---|---|
-| `tools/spurecomp/run.sh` | generate everything (about 5 s) |
+| `build/tools/ppurecomp.exe --spu <EBOOT.elf> <out> [program ...] [--jobs N]` | generate everything (0.6 s; `tools/spurecomp/run.sh`) |
+| `tests/spurecomp/same.sh [EBOOT.elf] [options]` | the same with the Python scripts, compared byte for byte (10 s) |
 | `tools/spurecomp/build.cmd <generated/spu> <build dir> 5` | clang-cl 19 + Ninja -> `kz_spu.lib` (about 30 s with 5 jobs) |
 | `tools/spurecomp/tests/run_tests.ps1 [-Break <insn>]` | build and run the tests (about 3 min) |
 | `tools/spurecomp/mfc_report.py <EBOOT.elf>` | MFC commands and stop codes per program |
+
+**Two forms of the same recompiler.** The program is `spu_*.cpp`, a part of ppurecomp.exe since 29 December 2026: `spu_program` (instructions, where the programs are), `spu_analyze` (analyze.py), `spu_flow` (regflow.py, demand.py), `spu_scalar` (floatrun.py, scalar.py),
+`spu_pairs` (pairs.py), `spu_emit` (spurecomp.py). The Python scripts it was written from stay here as its reference, with the same names inside; what is said below about one holds for the other. Players get only the program: scripts beside a Python made virus scanners guess (LAUNCHER.md, "False virus alarms").
+A change goes into both, and `same.sh` says whether they agree. Checked when it was made: Killzone 3, Killzone 2 1.00 and 1.29, 27 combinations of the options below and `--count`, on 1 to 24 threads, 0 bytes different; clang's address checker finds nothing. 7.4 s became 0.6.
 
 `generated/spu/report.json` has per-program statistics. `generated/spu/CMakeLists.txt` defines the static library
 target `kz_spu`; use its compile options (they matter, see "Float").
@@ -50,7 +55,7 @@ if a fixed program is started elsewhere.
   spills all 128 registers is a little over 2 KB, so reserve at least 2 MB of stack per SPU thread, more if modules nest.
 - Jump tables become `switch`. Other indirect branches go through a per-program table indexed by address.
 - An address inside the image that is not enterable calls `spu_fatal` with program and address. If that ever happens for real
-  code, add the address to `EXTRA_ENTRIES` in `spurecomp.py` and regenerate.
+  code, add the address to `extra_entries` in `spu_emit.cpp` (`EXTRA_ENTRIES` in `spurecomp.py`) and regenerate.
 - Loads from read-only data at constant addresses are compiled in as constants (2,667 of them; shuffle masks and float
   constants). This assumes local store `.rodata` is never overwritten while the program runs.
 - Short load-only loops get a compiler barrier so that polling local store works.
@@ -160,7 +165,7 @@ is an ordinary number, overflow saturates to 0x7FFFFFFF.
 An exact float instruction checks its result for the extended range and turns -0 into +0, about eight host instructions for one. In a run of instructions without side effects the generator does the plain operations first and looks
 at a few numbers, once, at the end. `floatrun.py` picks them: when what goes in is below 2^62 (2^41, 2^31), it can work out how large the results can get, and only where they could leave the host's range another look is needed.
 A look adds the square of the number to a sum, which stays huge, infinite or NaN from then on. Comparisons of numbers known to be in range are the host's. If a result was out of range, everything that depends on the run's float results is computed again with the exact forms (`emit_run` in spurecomp.py). -0 is removed where anything but float arithmetic reads
-the value. `spurecomp.py --verify` into `generated/spu_verify` and a build with `-DKZ_SPU_DIR=generated/spu_verify` compute both forms and stop at the first difference; the benchmark was played with it without one.
+the value. `ppurecomp --spu .. --verify` into `generated/spu_verify` and a build with `-DKZ_SPU_DIR=generated/spu_verify` compute both forms and stop at the first difference; the benchmark was played with it without one.
 
 The exact form (`ext_fma`) first redoes lanes with a factor that is zero or denormal, which the SPU takes as zero whatever the other factor is: the depth of field multiplies 0 by `7FFFFC00`
 (beyond the host's range) for about 90,000 lanes a frame, and each took the full double-precision path. Checked against the full form on 20 million operand sets (zero, denormal, largest exponent, mixed):
@@ -188,7 +193,7 @@ Between functions of one program that are known to return normally, only what th
 control flow and register values through the whole program; its head describes what is proven and what is taken from the calling convention. Programs with computed jumps to unknown places (policy0) and unknown callees keep the old scheme.
 - `--no-flow` gives the old code (the tests use it: they enter functions anywhere and compare all 128 registers).
 - `--poison` fills registers taken for dead with garbage, checks saved ones over every call, and stops when code is entered where it should not be. After any change to regflow.py, play with such a build:
-  `spurecomp.py EBOOT build/spu_poison --poison`, then CMake with `-DKZ_SPU_DIR=build/spu_poison`. It found two mistakes in the first version.
+  `ppurecomp --spu EBOOT build/spu_poison --poison`, then CMake with `-DKZ_SPU_DIR=build/spu_poison`. It found two mistakes in the first version.
 - Recursion between such functions may be 2,000 deep, then the program stops with a message.
 - Calls made by hand (`find_manual` in spurecomp.py, Killzone 3's WWS jobs, 21 Dec 2026): the start code loads the address behind a branch into $0 and branches to main.
   `br main` is a block of kind 'call' that continues behind it, and the conditional branch before it goes to that block. The generated code checks that $0 holds that
