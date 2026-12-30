@@ -4,8 +4,8 @@
 1 ICON "k3xpc.ico"
 
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION 1,2,2,0
-PRODUCTVERSION 1,2,2,0
+FILEVERSION 1,2,3,0
+PRODUCTVERSION 1,2,3,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS VOS_NT_WINDOWS32
@@ -18,11 +18,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "K3XPC project"
             VALUE "FileDescription", "K3XPC - translates your game's code for this PC"
-            VALUE "FileVersion", "1.2.2"
+            VALUE "FileVersion", "1.2.3"
             VALUE "InternalName", "ppurecomp"
             VALUE "OriginalFilename", "ppurecomp.exe"
             VALUE "ProductName", "K3XPC"
-            VALUE "ProductVersion", "1.2.2"
+            VALUE "ProductVersion", "1.2.3"
             VALUE "Comments", "https://github.com/dodoflump/K3XPC"
         END
     END

@@ -152,8 +152,8 @@ HOOK(004DD428) { // walking: (joystick, float* right, float* forward, curve). Ke
 
 // ---- looking. The callers take a fraction of the top turning speed, times the sensitivity of the stick (4DDEE0), times the tick. The mouse is divided by exactly that, so a count is always the same
 // angle, whatever the frame rate, without curve, dead zone or acceleration.
-struct LookCx { int kind = 0; float vx = 0, vy = 0, dt = 0; bool mouse = false; }; static thread_local LookCx cx; static std::atomic<float> last_dt{ 1 / 15.f }; // kind 1 the soldier, 2 anything he drives or holds; degrees per second at full stick
-struct Within { LookCx was; Within(int kind, float vx, float vy, float dt, bool mouse) : was(cx) { cx = { kind, vx, vy, dt, mouse }; if (dt > 1e-4f) last_dt = dt; } ~Within() { cx = was; } };
+struct LookCx { int kind = 0; float vx = 0, vy = 0, dt = 0; bool mouse = false; float up = 1; bool exo = false; }; static thread_local LookCx cx; static std::atomic<float> last_dt{ 1 / 15.f }; // kind 1 the soldier, 2 anything he drives or holds; degrees per second at full stick; up: what the mouse does up and down beside sideways
+struct Within { LookCx was; Within(int kind, float vx, float vy, float dt, bool mouse, float up = 1, bool exo = false) : was(cx) { cx = { kind, vx, vy, dt, mouse, up, exo }; if (dt > 1e-4f) last_dt = dt; } ~Within() { cx = was; } };
 static float sens(int i, u32 user = 0) { const u32 p = profile(); const float v = p ? ldf(p + user * PLAYER + 0x25C + i * 4) : .5f; return v > .5f ? v : .25f + v * .5f; } // 4DDEE0: what the sensitivity sliders do, 0 sideways, 1 up and down
 static float aim_now = 1; static bool aiming_now = false;
 static bool stick_zooms = false; static float stick_zoom = 1; static u32 sight_curve = 0, hip_curve = 0; // CUSTOM CONTROLS: the stick that turns the soldier goes with the zoom (custom_look). What the game does instead is left out then: the sights in use {the gun's +378 object} have a number for the stick, +4C, +58 while firing, in matches +50 and +5C (790B88, 790BE0), and may have a response curve of their own, +84 (675428)
@@ -227,10 +227,17 @@ static void custom_look(u32 at, u32 px, u32 py) { // what the stick turns: the p
 // The game's logic, aiming included, runs a few times a second, and frames show a blend of its last two states. For a stick that is fine; a mouse has to move the view in the very next frame. So each
 // frame gets what the blend lacks: all the mouse has turned until now, minus the part of it that is in the blend.
 static struct Late { double yaw[2]{}, pitch[2]{}; s64 mx = 0, my = 0; double kx = 0, ky = 0, at = 0, lo = 0, hi = 0; u64 time = 0, ticks = 0; bool on = false, took = false; } late; static std::mutex late_lock;
+// ---- the mouse in the exoskeleton, straight: a count is the same angle whichever way and however quickly, at once. The engine makes weight out of a stick, and the mouse got it as inertia. What it does in each tick, 15 a second:
+// its controller (7881B0) turns up and down itself, by exactly what is asked, but sideways it only asks (+130 of it), and the legs (783418 > 782E08) go over to that speed by no more than +244 of the settings (100 degrees a second)
+// per tick: of a quick turn a good part was lost. Then the guns swing to where it looks (63B348 has their limits: 180 degrees a second), and the upper part with the cockpit and the player's eyes stands where the legs were a tick before, so the view trailed behind
+// by up to 25 degrees, and the shots with it. With the mouse the legs have the speed at once, the guns are there in the same tick, and each frame gets what the mouse did since. A controller has all of it as on the console.
+struct ExoMouse { u32 self = 0, who = 0, pilot = 0; u64 time = 0, ticks = 0, eye_time = 0; bool asked = false, on = false; float slow = 1; double mx = 0, my = 0, done = 0, kx = 0, ky = 0, up[2]{}, turn[2]{}, lo = 0, hi = 0; float eye[6]{}; }; // mx, my: the counts of its last look, done: those its heading has in it; kx, ky: degrees per count; up: the last two ticks' angle, lo, hi its limits; turn: how far it turned in them; eye: where the player's eye is and which way its right points, seen from the exoskeleton
+static ExoMouse exo; // under late_lock where frames read it
+static bool exo_mouse(u32 who) { return who && who == exo.who && exo.on && now_ms() - exo.time < 200; }
 HOOK(004DDA48) { // (joystick, float* right, float* up, curve)
-    const u32 at = (u32)ctx.r[3], px = (u32)ctx.r[4], py = (u32)ctx.r[5]; if (cx.kind == 1 && stick_zooms && sight_curve && (u32)ctx.r[6] == sight_curve && share_player(at)) ctx.r[6] = hip_curve; orig_004DDA48(ctx, base); custom_look(at, px, py); Joy* j = joy(at); if (!j || !has_keys(at)) return; if (cx.kind) player_at = at; if (cx.kind == 1) late.took = true;
+    const u32 at = (u32)ctx.r[3], px = (u32)ctx.r[4], py = (u32)ctx.r[5]; if (cx.kind == 1 && stick_zooms && sight_curve && (u32)ctx.r[6] == sight_curve && share_player(at)) ctx.r[6] = hip_curve; orig_004DDA48(ctx, base); custom_look(at, px, py); Joy* j = joy(at); if (!j || !has_keys(at)) return; if (cx.kind) player_at = at; if (cx.kind == 1) late.took = true; if (cx.exo) exo.asked = true;
     if (!j->dx && !j->dy) return; const float dt = cx.dt > 1e-4f ? cx.dt : last_dt.load(); const auto ok = [](float v) { return v > .1f && v < 5000; }; const float vx = ok(cx.vx) ? cx.vx : 120, vy = ok(cx.vy) ? cx.vy : 90; // where the speeds are not known: a soldier's
-    const float deg = cx.kind == 1 ? .005f * mouse_speed * aim_now : .005f * vehicle_speed; stf(px, ldf(px) + j->dx * deg / (vx * dt)); stf(py, ldf(py) + (invert_y ? 1 : -1) * j->dy * deg / (vy * dt));
+    const float deg = cx.kind == 1 ? .005f * mouse_speed * aim_now : .005f * vehicle_speed; stf(px, ldf(px) + j->dx * deg / (vx * dt)); stf(py, ldf(py) + (invert_y ? 1 : -1) * j->dy * deg * cx.up / (vy * dt));
 }
 // A pointer to what bends the stick's turning towards targets, or smooths it, is out of the way while the mouse steers.
 struct Without { u32 at, was; bool on; Without(u32 a, bool mouse) : at(a), was(ld32(P(a))), on(mouse && was) { if (on) st32(P(at), 0); } ~Without() { if (on && !ld32(P(at))) st32(P(at), was); } };
@@ -313,15 +320,15 @@ HOOK(0069A078) { // the soldier's turning: (controller, seconds). +20 the soldie
     }
     if (cam_logs()) kz_log("%llu tick dt %.4f mouse %lld %lld pitch %.4f yaw %.4f on %d aim %d limits %.1f %.1f sprint %d eye %.2f times %.4f", now_ms(), dt, late.mx, late.my, late.at, me_dir.load(), late.on, aiming, late.lo, late.hi, P(self + 0x40A)[0], ldf(who + 0xD8), aim_now);
 }
-// Mounted guns and the exoskeleton multiply all that by a factor of the weapon in use (its own turning speed, or that while it is aimed). While the mouse turns them it is 1.
-static void weapon_factor(PPUContext& ctx) {
+// Mounted guns and the exoskeleton multiply all that by a factor of the weapon in use (its own turning speed, or that while it is aimed). While the mouse turns them it is 1; an exoskeleton that is zoomed in keeps being slower, by as much as with a stick.
+static void weapon_factor(PPUContext& ctx, float hip_now = 0) { // hip_now: the same weapon's number without its sights, where it has them on
     if (cx.kind == 1 && !cx.mouse && stick_zooms) { // on foot, CUSTOM CONTROLS: the picture's zoom stands for the sights' number (custom_look), so what holds is the number from the hip, 1 but for heavy guns
         static float hip = 1; const float now = (float)ctx.f[1].d; if (!aiming_now) { hip = now; return; } ctx.f[1].d = hip;
         if (static const bool l = getenv("KZ_ZOOM_LOG") != nullptr; l) if (static float said; said != now) { said = now; kz_log("zoom: the sights' own factor for a stick %.4f, from the hip %.4f, the picture's %.4f", now, hip, stick_zoom); } return; }
-    if (cx.kind != 2 || !cx.mouse) return; if (const Joy* j = player_joy(); j && (j->dx || j->dy)) ctx.f[1].d = 1;
+    if (cx.kind != 2 || !cx.mouse) return; if (cx.exo) { const float k = hip_now > .01f ? (float)ctx.f[1].d / hip_now : 1; exo.slow = k > .05f && k <= 1 ? k : 1; } if (const Joy* j = player_joy(); j && (j->dx || j->dy)) ctx.f[1].d = cx.exo ? exo.slow : 1;
 }
 HOOK(00790B88) { orig_00790B88(ctx, base); weapon_factor(ctx); }
-HOOK(00790BE0) { orig_00790BE0(ctx, base); weapon_factor(ctx); }
+HOOK(00790BE0) { float hip = 0; if (cx.exo) { PPUContext c = ctx; c.r[1] -= 0x200; orig_00790B88(c, base); hip = (float)c.f[1].d; } orig_00790BE0(ctx, base); weapon_factor(ctx, hip); }
 static void seen_thing(const char* what, u32 self) { if (!logs()) return; static std::map<u32, u64> said; u64& t = said[self]; if (now_ms() - t < 1000) return; t = now_ms(); const Joy* j = player_joy(); kz_log("looks: %s %08X (table %08X), mouse %d %d", what, self, ld32(P(self)), j ? j->dx : 0, j ? j->dy : 0); }
 static void gun_zoom_log(u32 gun) { // tests: the gun's zoom switch {+204, +208 the action it asks for, +211 change the zoom, for one step} and what is held, when one of them changes
     static const bool on = getenv("KZ_ZOOM_LOG") != nullptr; if (!on) return; static int was = -1; static std::string held_was; std::string h; for (int k : { KEY_MOUSE1, KEY_MOUSE2, KEY_MOUSE3 }) if (held[k]) h += " mouse" + std::to_string(k - KEY_MOUSE1 + 1);
@@ -332,10 +339,14 @@ HOOK(005F7970) { // a mounted gun: (controller, ..), seconds in f1. +10C the pul
     if (cam_logs()) if (const Joy* j = player_joy()) kz_log("%llu gun yaw %.3f pitch %.3f mouse %d %d", now_ms(), ldf(self + 0x9C) * 57.29578f, ldf(self + 0xA0) * 57.29578f, j->dx, j->dy);
 }
 HOOK(007881B0) { // the exoskeleton: (controller), seconds in f1
-    seen_thing("exoskeleton", (u32)ctx.r[3]); const u32 self = (u32)ctx.r[3], exo = ld32(P(self + 0x20)), data = mem_ok(exo) ? ld32(P(exo + 0xE4)) : 0; Within w(2, mem_ok(data) ? ldf(data + 0x230) * sens(0) : 0, mem_ok(data) ? ldf(data + 0x9C) * sens(1) : 0, (float)ctx.f[1].d, keys_play(ctx, base, exo)); orig_007881B0(ctx, base);
+    seen_thing("exoskeleton", (u32)ctx.r[3]); const u32 self = (u32)ctx.r[3], who = ld32(P(self + 0x20)), data = mem_ok(who) ? ld32(P(who + 0xE4)) : 0; const bool mouse = keys_play(ctx, base, who); const float up = vehicle_up / 100; const u64 t = now_ms();
+    if (mouse) { exo.asked = false; exo.slow = 1; } { Within w(2, mem_ok(data) ? ldf(data + 0x230) * sens(0) : 0, mem_ok(data) ? ldf(data + 0x9C) * sens(1) : 0, (float)ctx.f[1].d, mouse, up, mouse); orig_007881B0(ctx, base); }
+    const Joy* j = player_joy(); std::lock_guard g(late_lock); auto& e = exo; if (!mouse || !j || !mem_ok(who)) { if (e.self == self) e.on = false; return; }
+    const double d = .005 * vehicle_speed * e.slow, at = ldf(self + 160) * 57.29578; const u32 mode = ld32(P(who + 904)); if (e.self != self || t - e.time > 200) { e.done = j->mx - j->dx; e.up[1] = at; e.turn[0] = e.turn[1] = 0; e.on = false; } // just boarded
+    e.self = self; e.who = who; e.time = t; e.ticks++; e.mx = j->mx; e.my = j->my; e.kx = d; e.ky = (invert_y ? d : -d) * up; e.up[0] = e.up[1]; e.up[1] = at; e.hi = mode < 2 ? ldf(who + 864 + mode * 4) * 57.29578 : 0; e.lo = mode < 2 ? ldf(who + 872 + mode * 4) * 57.29578 : 0;
 }
 HOOK(005AB570) { // the camera behind a vehicle: (camera), seconds in f1. +1B4 +1B8 its speeds in radians, +1BC how much of a new speed counts at once, +1D8 the pull towards targets
-    seen_thing("vehicle camera", (u32)ctx.r[3]); const u32 self = (u32)ctx.r[3]; const bool mouse = keys_play(ctx, base, ld32(P(self + 240))); Within w(2, ldf(self + 0x1B4) * 57.29578f, ldf(self + 0x1B8) * 57.29578f, (float)ctx.f[1].d, mouse); Without help(self + 0x1D8, mouse); const float some = ldf(self + 0x1BC); if (mouse) stf(self + 0x1BC, 1); orig_005AB570(ctx, base); if (mouse) stf(self + 0x1BC, some);
+    seen_thing("vehicle camera", (u32)ctx.r[3]); const u32 self = (u32)ctx.r[3]; const bool mouse = keys_play(ctx, base, ld32(P(self + 240))); Within w(2, ldf(self + 0x1B4) * 57.29578f, ldf(self + 0x1B8) * 57.29578f, (float)ctx.f[1].d, mouse, vehicle_up / 100); Without help(self + 0x1D8, mouse); const float some = ldf(self + 0x1BC); if (mouse) stf(self + 0x1BC, 1); orig_005AB570(ctx, base); if (mouse) stf(self + 0x1BC, some);
 }
 HOOK(00642430) { seen_thing("land vehicle", (u32)ctx.r[3]); Within w(2, 0, 0, (float)ctx.f[1].d, keys_play(ctx, base, ld32(P((u32)ctx.r[3] + 0x20)))); orig_00642430(ctx, base); } // a land vehicle looks whether the view is being turned
 HOOK(006445E0) { seen_thing("ice saw", (u32)ctx.r[3]); steering = true; orig_006445E0(ctx, base); steering = false; }
@@ -433,19 +444,44 @@ static bool late_turn(u32 who, float blend, double& yaw, double& pitch) {
 // matrix, is kept from the frame before. The camera's rep: player +6C, +150, +14, +DC.
 static float eye_in_body[6]; static u64 eye_time; static u32 player_rep;
 static u32 camera_rep(PPUContext& ctx, u8* base, u32 who) { u32 a = guest_virtual(ctx, base, who, 0x130); for (u32 o : { 0x6Cu, 0x150u, 0x14u, 0xDCu }) { if (!mem_ok(a)) return 0; a = ld32(P(a + o)); } return mem_ok(a) ? a : 0; }
+static struct { u64 time = 0; float a = -1; double yaw = 0, pitch = 0; bool on = false; std::set<u32> used; } exo_now; // the same turn for everything in one frame. Under late_lock
+static void eye_from(const Basis& b, const Basis& c, float* in) { for (int i = 0; i < 3; i++) { const float* r = b.m + i * 3; in[i] = (c.m[9] - b.m[9]) * r[0] + (c.m[10] - b.m[10]) * r[1] + (c.m[11] - b.m[11]) * r[2]; in[3 + i] = c.m[0] * r[0] + c.m[1] * r[1] + c.m[2] * r[2]; } }
 HOOK(005D1030) { // (a character's rep, the frame): what hangs on his skeleton is placed
-    const u32 rep = (u32)ctx.r[3]; orig_005D1030(ctx, base); const u32 who = ld32(P(rep + 0x12C)); if (!who || who != player_body) return; const u32 cam = camera_rep(ctx, base, who); if (!cam) return;
+    const u32 rep = (u32)ctx.r[3]; orig_005D1030(ctx, base); const u32 who = ld32(P(rep + 0x12C)); if (!who) return;
+    if (exo.on && now_ms() - exo.time < 200) if (const u32 pl = guest_virtual(ctx, base, who, 0x130); mem_ok(pl) && ld32(P(pl + 0x6C)) == exo.who) { if (who != exo.who) { exo.pilot = who; return; } /* the camera is placed with the exoskeleton, before the player in it */ const u32 cam = camera_rep(ctx, base, who), its = ld32(P(exo.who + 0xE8)); if (cam && mapped(its)) { std::lock_guard g(late_lock); const Basis b = basis(its + 0x60), c = basis(cam + 0x60);
+        exo.eye_time = now_ms(); eye_from(b, c, exo.eye); } return; }
+    if (who != player_body) return; const u32 cam = camera_rep(ctx, base, who); if (!cam) return;
     const Basis b = basis(rep + 0x60), c = basis(cam + 0x60); player_rep = rep; std::lock_guard g(late_lock);
-    for (int i = 0; i < 3; i++) { const float* r = b.m + i * 3; eye_in_body[i] = (c.m[9] - b.m[9]) * r[0] + (c.m[10] - b.m[10]) * r[1] + (c.m[11] - b.m[11]) * r[2]; eye_in_body[3 + i] = c.m[0] * r[0] + c.m[1] * r[1] + c.m[2] * r[2]; } eye_time = now_ms();
+    eye_from(b, c, eye_in_body); eye_time = now_ms();
     if (cam_logs()) kz_log("%llu view yaw %.4f pitch %.4f body yaw %.4f at %.3f %.3f %.3f turned %.4f %.4f mouse %lld", now_ms(), atan2f(c.m[3], c.m[4]) * 57.29578f, asinf(std::min(std::max(c.m[5], -1.f), 1.f)) * 57.29578f, atan2f(b.m[3], b.m[4]) * 57.29578f, c.m[9], c.m[10], c.m[11], turn_now.yaw, turn_now.pitch, moved_x.load());
 }
+// The exoskeleton as it is drawn, with the player in it and the guns it carries: each of them has a blend of its own. Both states of a blend are turned to the newest heading and what the mouse did since, each about where the
+// exoskeleton stood in it, so that nothing is left to blend but its walking; and up and down about the eye, as on foot.
+// Its upper part, with the cockpit, the arms and the player's eye, is posed before the legs turn, so in each tick it still stands as far back as the legs then turned (turn): the exoskeleton itself is turned by that much more.
+static bool exo_turn(u32 rec, float blend, double& yaw, double& pitch) { // since the newest heading, and beside the blend of the two angles
+    auto& e = exo; auto& t = exo_now; const float a = std::min(std::max(blend, 0.f), 1.f); if (t.used.count(rec) || t.a != a || t.time != e.ticks) {
+        t.used.clear(); t.yaw = t.pitch = 0; t.a = a; t.time = e.ticks; double mx, my; t.on = e.on && now_ms() - e.time <= 200 && now_ms() - e.eye_time < 200 && game_listens(); mouse_at(moment_used = frame_moment(t.on), mx, my); pace_note(12, moment_used); timeline("mouse read");
+        if (t.on) { t.yaw = (mx - e.done) * e.kx; double to = e.up[1] + (my - e.my) * e.ky; if (e.lo < e.hi) to = std::clamp(to, std::min(e.lo, e.up[1]), std::max(e.hi, e.up[1])); t.pitch = to - (e.up[0] + (e.up[1] - e.up[0]) * a); } }
+    t.used.insert(rec); yaw = t.yaw; pitch = t.pitch; return t.on;
+}
+static bool exo_part(u32 who) { return who && exo.who && (who == exo.who || who == exo.pilot || who == ld32(P(exo.who + 672)) - 12 || who == ld32(P(exo.who + 684)) - 12); } // +2A0, +2AC: its two guns
 struct Lent { u32 list = 0, own = 0; std::vector<std::pair<u32, u32>> was; }; static std::map<u32, Lent> lent; // per record: the entries' own addresses, and our copies
 HOOK(00376E9C) { // (batch, record, .., flag), the blend 0..1 in f1: the record's job goes out
     const u32 rec = (u32)ctx.r[4], rep = rec - 0x190, who = ld32(P(rep + 0x12C)), n = ld32(P(rec)), list = ld32(P(rec + 4)); const float a = (float)ctx.f[1].d;
     if (auto i = lent.find(rec); i != lent.end()) { Lent& l = i->second; if (l.list == list) for (u32 k = 0; k < n && k < l.was.size(); k++) if (const u32 e = list + k * 16; l.was[k].first && ld32(P(e)) == l.own + k * 128) { st32(P(e), l.was[k].first); st32(P(e + 4), l.was[k].second); } l.was.clear(); } // the game's own again
     if (static const bool all = getenv("KZ_BLEND_LOG") != nullptr; all && player_body && who) if (static std::map<u32, u64> said; n && n <= 64 && mem_ok(list) && now_ms() - said[rec] > 4000) { const u32 e0 = ld32(P(list)); if (mem_ok(e0) && std::hypot(ldf(e0 + 0x30) - me_x, ldf(e0 + 0x34) - me_y) < 2.5f) {
         said[rec] = now_ms(); kz_log("blend: rep %08X (table %08X) of %08X (table %08X)%s, %u matrices", rep, ld32(P(rep)), who, ld32(P(who)), who == player_body ? " THE PLAYER" : "", n); for (u32 k = 0; k < n && k < 8; k++) { const u32 e = list + k * 16; kz_log("blend:   %08X %08X -> %08X %08X  at %.2f %.2f %.2f", ld32(P(e)), ld32(P(e + 4)), ld32(P(e + 8)), ld32(P(e + 12)), ldf(ld32(P(e)) + 0x30), ldf(ld32(P(e)) + 0x34), ldf(ld32(P(e)) + 0x38)); } } }
-    if (who && who == player_body && n && n <= 64 && mem_ok(list)) {
+    if (exo.on && n && n <= 64 && mem_ok(list) && exo_part(who)) {
+        double yaw, pitch, back; bool on; float in[6]; { std::lock_guard g(late_lock); on = exo_turn(rec, a, yaw, pitch); memcpy(in, exo.eye, sizeof in); back = exo.turn[0] + (exo.turn[1] - exo.turn[0]) * std::clamp(a, 0.f, 1.f); }
+        if (on) {
+            const Basis was[2] = { basis(exo.who + 0x60), basis(exo.who + 0xA0) }; const float to = atan2f(was[1].m[3], was[1].m[4]) * 57.29578f + (float)yaw; Lent& l = lent[rec]; if (!l.own) l.own = svc_alloc(64 * 128, 128); l.list = list; l.was.assign(n, { 0, 0 });
+            for (u32 k = 0; k < n; k++) { const u32 e = list + k * 16, from[2] = { ld32(P(e)), ld32(P(e + 4)) }; if (!mem_ok(from[0]) || !mem_ok(from[1]) || std::hypot(ldf(from[0] + 0x30) - was[0].m[9], ldf(from[0] + 0x34) - was[0].m[10]) > 6 || std::fabs(ldf(from[0] + 0x38) - was[0].m[11]) > 8) continue; // matrices in the world, at its place
+                l.was[k] = { from[0], from[1] }; for (int s = 0; s < 2; s++) { const u32 at = l.own + k * 128 + s * 64; memcpy(P(at), P(from[s]), 64); Basis b = basis(at), o = was[s]; const float* mid = was[s].m + 9; const float turn = std::remainder(to - atan2f(o.m[3], o.m[4]) * 57.29578f, 360.f); turn_about(o, mid, o.m, 0, turn + back); turn_about(b, mid, o.m, 0, who == exo.who ? turn + back : turn);
+                    float eye[3], right[3]; for (int i = 0; i < 3; i++) { eye[i] = o.m[9 + i] + in[0] * o.m[i] + in[1] * o.m[3 + i] + in[2] * o.m[6 + i]; right[i] = in[3] * o.m[i] + in[4] * o.m[3 + i] + in[5] * o.m[6 + i]; } const float len = std::sqrt(right[0] * right[0] + right[1] * right[1] + right[2] * right[2]); if (len > .5f) for (float& r : right) r /= len;
+                    turn_about(b, eye, right, pitch, 0); for (int i = 0; i < 12; i++) stf(at + i / 3 * 16 + i % 3 * 4, b.m[i]); st32(P(e + s * 4), at); } }
+        }
+    }
+    else if (who && who == player_body && n && n <= 64 && mem_ok(list)) {
         double yaw, pitch; bool on; float in[6]; { std::lock_guard g(late_lock); on = late_turn(rec, a, yaw, pitch) && now_ms() - eye_time < 200; memcpy(in, eye_in_body, sizeof in); }
         if (on && (yaw || pitch)) {
             const Basis o = basis(who + 0x60), w = basis(who + 0xA0); float eye[3], right[3]; for (int k = 0; k < 3; k++) { eye[k] = o.m[9 + k] + (w.m[9 + k] - o.m[9 + k]) * a; right[k] = 0; for (int i = 0; i < 3; i++) { const float r = o.m[i * 3 + k] + (w.m[i * 3 + k] - o.m[i * 3 + k]) * a; eye[k] += in[i] * r; right[k] += in[3 + i] * r; } }
@@ -480,5 +516,20 @@ HOOK(006126E4) { // a charge being armed: +108 how far the hands are turned, +11
     const u32 self = (u32)ctx.r[3]; orig_006126E4(ctx, base); Joy* j = player_joy(); if (!j || !keys_play(ctx, base, ld32(P(self + 0x20)))) return; static u32 charge; static double at; static u64 seen; if (charge != self || now_ms() - seen > 500) { charge = self; at = 0; } seen = now_ms();
     at = std::min(std::max(at + turning(j, 4) / 2, -1.5708), 1.5708); stf(self + 0x108, (float)at); if (logs()) kz_log("charge: %.3f still %d hands %.0f %.0f", at, P(self + 0x114)[0], ldf(self + 0x10C), ldf(self + 0x110));
 }
-void kz3_input_init() {}
+// ---- two of the exoskeleton's own steps, called only through its tables, so they are replaced in the list of functions (as in kz3_physics.cpp)
+static PPUFunc *legs_orig, *limits_orig;
+static void exo_legs(PPUContext& ctx, u8* base) { // (its legs, seconds): +14 whose, +60 how fast it turns, radians a second
+    const u32 self = (u32)ctx.r[3], who = mapped(self) ? ld32(P(self + 0x14)) : 0, c = mapped(who) ? ld32(P(who + 0x150)) : 0; if (!c || c != exo.self || now_ms() - exo.time > 200) { legs_orig(ctx, base); return; }
+    const u32 data = ld32(P(who + 0xE4)); const bool on = exo.asked && mapped(data) && ld32(P(who + 0x270)) == 3 && !P(who + 0x3C8)[0]; // in any other state they take no turning, and in some an animation turns it (77F908)
+    const float was = atan2f(ldf(who + 0xB0), ldf(who + 0xB4)); if (on) stf(self + 0x60, ldf(data + 0x230) * .017453292f * ldf(c + 0x130)); legs_orig(ctx, base);
+    const float by = std::remainder(atan2f(ldf(who + 0xB0), ldf(who + 0xB4)) - was, 6.2831853f); if (on && by) for (u32 p : { who + 0x17C, who + 0x188 }) { // where its two guns aim was worked out before this turn: the points go along, or the shots would trail behind
+        const float x = ldf(p) - ldf(who + 0xD0), y = ldf(p + 4) - ldf(who + 0xD4), C = cosf(by), N = sinf(by); stf(p, ldf(who + 0xD0) + x * C + y * N); stf(p + 4, ldf(who + 0xD4) + y * C - x * N); }
+    std::lock_guard g(late_lock); exo.turn[0] = exo.turn[1]; exo.turn[1] = by * 57.29578; exo.on = on; exo.asked = false; exo.done = exo.mx; // it has that speed already, so nothing is held back
+}
+static void exo_limits(PPUContext& ctx, u8* base) { // (whose, {+C sideways, +10 more per tick, +1C up and down, +20 more per tick, radians}, matrix): how its guns swing
+    const u32 who = (u32)ctx.r[3], l = (u32)ctx.r[4]; limits_orig(ctx, base); if (exo_mouse(who)) for (u32 o : { 0xCu, 0x10u, 0x1Cu, 0x20u }) stf(l + o, 1e4f);
+}
+void kz3_input_init() {
+    const auto put = [](u32 a, PPUFunc* f) { PPUFunc*& at = kz_func_table[(a - kz_text_begin) / 4]; PPUFunc* was = at; at = f; return was; }; legs_orig = put(0x783418, exo_legs); limits_orig = put(0x63B348, exo_limits);
+}
 #endif

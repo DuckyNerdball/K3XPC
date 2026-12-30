@@ -26,7 +26,7 @@ int kbm_row_on(int row);                                                // INVER
 void kbm_row_press(int row);                                           // changes the setting, or waits for the key that the action is to get
 bool kbm_rows_changed();                                               // true once after a change
 // The sliders above those rows, each with its value as a number beside it: the mouse, the mouse while aiming, and tanks, exoskeletons and mounted guns
-enum : int { SLIDE_MOUSE, SLIDE_AIM, SLIDE_VEHICLE, SLIDE_COUNT };
+enum : int { SLIDE_MOUSE, SLIDE_AIM, SLIDE_VEHICLE, SLIDE_VEHICLE_UP, SLIDE_COUNT };
 const char* kbm_slider_label(int s); float kbm_slider_step(int s);     // one step as a part of the slider's length: 0.1, or one per cent
 float kbm_slider(int s); void kbm_slider(int s, float v);              // 0..1
 constexpr int KZ3_BAR = 641;                                             // Killzone 3's page: the width of the first slider's bar, the next ones one more each
