@@ -245,7 +245,10 @@ static void barrier(VkCommandBuffer cb, VkImage i, VkImageAspectFlags a, VkImage
 }
 void image_use(Image* i, VkImageLayout to, bool will_write) {
     i->last_batch = cur->id; bool attachment = to == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL || to == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL || to == VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL;
-    if (i->layout == to && (attachment || !(i->written || will_write))) { i->written |= will_write; return; } // attachments: the render pass has its own dependencies
+    // Attachments: the render pass has its own dependencies. They say nothing of shaders, which read the depth while it is attached (water, glass, soft particles): every pass stores it again at its end, and without a barrier
+    // the next pass could read it before that is through. NVIDIA does not mind; K3XPC's issue 46 is an Intel Arc on which just these flicker. KZ_DEPTH_WAIT=0: as it was.
+    static const bool depth_wait = [] { const char* e = getenv("KZ_DEPTH_WAIT"); return !e || *e != '0'; }();
+    if (i->layout == to && (attachment ? !(depth_wait && to == VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL) : !(i->written || will_write))) { i->written |= will_write; return; }
     VkImage h = i->i; VkImageAspectFlags a = i->aspect; VkImageLayout from = i->layout; cmd_fn([=](VkCommandBuffer cb) { barrier(cb, h, a, from, to); }); i->layout = to; i->written = will_write;
 }
 void pre_upload(Image* i, const VkBufferImageCopy* regions, u32 count) {
@@ -724,6 +727,7 @@ void vk_init(const InitOptions& o) {
         vk.halves = gl.graphicsPipelineLibrary && lp.graphicsPipelineLibraryFastLinking; } if (vk.halves) { ext.push_back(VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME); ext.push_back(VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME); }
     VkFormatProperties fp; vkGetPhysicalDeviceFormatProperties(vk.phys, VK_FORMAT_D24_UNORM_S8_UINT, &fp); const char* d32 = getenv("KZ_D32"); bool d24 = fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT && fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT && !(d32 && *d32 == '1'); vk.depth24 = d24 ? VK_FORMAT_D24_UNORM_S8_UINT : VK_FORMAT_D32_SFLOAT_S8_UINT;
 
+    { const char* e = getenv("KZ_DEPTH_WAIT"); const char* const names[] = { VK_KHR_LOAD_STORE_OP_NONE_EXTENSION_NAME, VK_EXT_LOAD_STORE_OP_NONE_EXTENSION_NAME }; if (!(e && *e != '1')) for (const char* x : names) if (has(x) && !vk.store_none) { ext.push_back(x); vk.store_none = true; } } // KZ_DEPTH_WAIT=2: only the barrier (image_use)
     float prio = 1; VkDeviceQueueCreateInfo qi{ VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO }; qi.queueFamilyIndex = vk.family; qi.queueCount = 1; qi.pQueuePriorities = &prio;
     // Mesa on AMD (a Steam Deck) cuts packHalf2x16 off where the RSX rounds to the nearest, every step a little too dark; its conversion to a real 16-bit number rounds as it should, so its shaders use that (as in K2XPC)
     VkPhysicalDeviceShaderFloat16Int8Features f16{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES }; if (vk.props.apiVersion >= VK_API_VERSION_1_2) {

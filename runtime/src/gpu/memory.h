@@ -112,6 +112,7 @@ extern u32 surface_epoch;                                              // change
 extern u64 stat_flushes, stat_flush_bytes, stat_takeovers, stat_surface_loads, stat_texture_hashes, stat_texture_uploads, stat_texture_bytes;
 extern u64 stat_depth_reads, stat_crop_copies, stat_crop_kept;         // texture units given a depth image as it is (TK_DEPTH); copies of a surface for a texture unit made anew, or found good enough for the components wanted
 void pass_end();                                                       // state.cpp: closes the open render pass, if any
+bool pass_has_depth(const Surface* s);                                    // state.cpp: is s the depth of the open render pass?
 u8* guest(u32 ea);
 u8* video_view(u32 ea, u32 size = 1);                                  // the same memory through the second view of the video memory, which is never protected; null: not in it
 void guest_read(u32 ea, u32 size);                                     // call before reading guest memory: brings GPU results back, and records the memory when capturing

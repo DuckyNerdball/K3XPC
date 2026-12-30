@@ -314,10 +314,10 @@ bool surface_textures(const TexDesc& d, Surface* const* bound, u32 nb, Image*& i
         if (c->i->layout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL) { pass_end(); image_use(c->i, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, false); } c->i->last_batch = cur->id; image = c->i; return true;
     }
     if (may & (s->zfmt ? 2 : 1) && exact && s->samples() == 2 && s->ax == 2 && (s->zfmt ? s->zfmt == 2 && !stencil && vk.depth_direct : !is_bound)) {
-        const VkImageLayout l = s->zfmt ? VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL; if (s->native->layout != l) { pass_end(); image_use(s->native, l, false); }
+        const VkImageLayout l = s->zfmt ? VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL; if (s->native->layout != l || (s->zfmt && s->native->written && !pass_has_depth(s))) { pass_end(); image_use(s->native, l, false); }
         s->native->last_batch = cur->id; image = s->native; *direct = may & 3; return true; }
     if (may & 4 && exact && s->zfmt == 2 && s->samples() == 1 && !stencil && vk.depth_direct) { // one sample: the depth image as it is, where the texel image would have the same size (TK_DEPTH)
-        if (s->native->layout != VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL) { pass_end(); image_use(s->native, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL, false); }
+        if (s->native->layout != VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL || (s->native->written && !pass_has_depth(s))) { pass_end(); image_use(s->native, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL, false); }
         s->native->last_batch = cur->id; image = s->native; *direct = 4; stat_depth_reads++; return true; }
     if (ms_n > 2 && s->samples() == 2 && !s->zfmt) if (const bool pick = d.fmt != 0x85; pick != s->pick) { s->pick = pick; s->texel_version = 0; }
     Image* t = texel_image(s, stencil, channels); if (exact && !(is_bound && t == s->native)) { if (t->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) { pass_end(); image_use(t, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, false); } t->last_batch = cur->id; image = t; return true; }

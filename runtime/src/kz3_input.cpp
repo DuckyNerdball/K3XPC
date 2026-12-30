@@ -264,6 +264,16 @@ HOOK(0035FE98) {
     orig_0035FE98(ctx, base); if (!camera_is(cam)) { if (logs()) kz_log("camera at %08X began, another kind", cam); return; }
     std::lock_guard g(cams_m); if (at_work.insert(cam).second && logs()) kz_log("camera at %08X began: record %08X, world %.2f", cam, ld32(P(cam + 0xE4)), ldf(cam + 0x164)); camera_follow(cam);
 }
+// SCALE AIM WITH ZOOM: how much less than from the hip the picture shows now, as a factor for the mouse, so that what it points at moves across the screen as far as it does from the hip, whatever the sights enlarge.
+// The angle is the one the picture is drawn with at this moment, on the way to the sights too: the player (table F397C0) +80, there +10 the camera's view (table F34000) {+64 the angle from top to bottom, degrees, +68 the shape}, which 397C38 fills.
+static float zoom_factor(PPUContext& ctx, u8* base, u32 who, u32 own) {
+    const u32 player = guest_virtual(ctx, base, who, 0x130), eyes = mem_ok(player) ? ld32(P(player + 0x80)) : 0, view = mapped(eyes) && mapped(eyes + 0x10) ? ld32(P(eyes + 0x10)) : 0; if (!mapped(view) || !mapped(view + 0x68) || ld32(P(view)) != 0xF34000 || !cam_ok(own)) return 1; // not there yet when a level begins
+    constexpr float normal = 16 / 9.f; const float shape = picture_shape(), by = ldf(view + 0x68) * (shape > normal ? normal / shape : 1) /* the shape the angle from side to side was divided by: kz3_aspect.cpp */, now = tanf(ldf(view + 0x64) * HALF_DEGREE) * by, full = tanf(ldf(own + 0x70) * HALF_DEGREE); float hip = full;
+    if (kz3_split()) { // half a screen has an angle of its own, which the engine makes of the camera's: from the hip is what was seen last while he did not aim and the view stood still
+        static float seen, before, of; if (of != full) { of = full; seen = 0; } if (!aiming_now && std::fabs(now - before) < 1e-4f) seen = now; before = now; if (seen > 0) hip = seen; }
+    if (static const bool l = getenv("KZ_ZOOM_LOG") != nullptr; l) if (static float was[2]; was[0] != ldf(view + 0x64) || was[1] != ldf(view + 0x68)) { was[0] = ldf(view + 0x64); was[1] = ldf(view + 0x68); kz_log("zoom: view %08X %.3f degrees from top to bottom, shape %.4f, picture %.4f, from the hip %.2f from side to side: %.4f", view, was[0], was[1], shape, ldf(own + 0x70), now / hip); }
+    return now > 0 && hip > 0 ? std::min(std::max(now / hip, .01f), 1.f) : 1; // at most 1: a view wider than from the hip belongs to something else
+}
 static void camera_angles(PPUContext& ctx, u8* base, u32 who) {
     std::lock_guard cams_g(cams_m); // recursive: the engine is asked things below
     const u32 data = ld32(P(who + 0xE4)), own = mapped(data) ? ld32(P(data + 0xAC)) : 0; cam_add(own);
@@ -288,14 +298,14 @@ HOOK(0069A078) { // the soldier's turning: (controller, seconds). +20 the soldie
         kz_log("player %u: joystick %08X mouse %d at %.2f %.2f %.2f looks %.1f up %.1f keys %d %d", user + 1, at, mouse, ldf(who + 0xD0), ldf(who + 0xD4), ldf(who + 0xD8), atan2f(ldf(who + 0xB0), ldf(who + 0xB4)) * 57.29578f, ldf(self + 0xA0) * 57.29578f, j ? (int)(j->st[A_FORWARD] & 1) : -1, j ? (int)(j->fn[F_FIRE] & 1) : -1); }
     if (user) { camera_angles(ctx, base, who); aiming_now = aims(ctx, base, who); Within w(1, 0, 0, dt, false); orig_0069A078(ctx, base); return; } // the second player of a split screen game
     player_body = who; soldier_self = self; me_x = ldf(who + 0xD0); me_y = ldf(who + 0xD4); me_z = ldf(who + 0xD8); me_dir = atan2f(ldf(who + 0xB0), ldf(who + 0xB4)) * 57.29578f;
-    camera_angles(ctx, base, who); const bool aiming = aiming_now = aims(ctx, base, who); aim_now = aiming ? aim_speed / 100 : 1.f;
+    camera_angles(ctx, base, who); const bool aiming = aiming_now = aims(ctx, base, who); aim_now = aiming ? aim_speed / 100 : 1.f; if (aim_scaled) aim_now *= zoom_factor(ctx, base, who, mem_ok(data) ? ld32(P(data + 0xAC)) : 0);
     late.took = false; { Within w(1, mem_ok(data) ? ldf(data + 0x2C0) * sens(0) : 0, mem_ok(data) ? ldf(data + 0x9C) * sens(1) : 0, dt, mouse); Without help(self + 0x34C, mouse); orig_0069A078(ctx, base); }
     if (Joy* j = player_joy()) {
         const double deg = .005 * mouse_speed * aim_now, lo = ldf(who + 0x1C4) * 57.29578, hi = ldf(who + 0x1C8) * 57.29578; std::lock_guard g(late_lock); auto& l = late; l.on = l.took && mouse; l.time = now_ms(); l.ticks++; l.kx = deg; l.ky = invert_y ? deg : -deg; l.lo = lo; l.hi = hi;
         const double up = j->dy * l.ky; l.at = ldf(self + 0xA0) * 57.29578; l.mx = j->mx; l.my = j->my; l.yaw[0] = l.yaw[1]; l.pitch[0] = l.pitch[1];
         if (l.took) { l.yaw[1] += j->dx * l.kx; double by = up; if (lo < hi) { if (l.at >= hi - 1e-3 && up > 0) by = 0; if (l.at <= lo + 1e-3 && up < 0) by = 0; } l.pitch[1] += by; }
     }
-    if (cam_logs()) kz_log("%llu tick dt %.4f mouse %lld %lld pitch %.4f yaw %.4f on %d aim %d limits %.1f %.1f sprint %d eye %.2f", now_ms(), dt, late.mx, late.my, late.at, me_dir.load(), late.on, aiming, late.lo, late.hi, P(self + 0x40A)[0], ldf(who + 0xD8));
+    if (cam_logs()) kz_log("%llu tick dt %.4f mouse %lld %lld pitch %.4f yaw %.4f on %d aim %d limits %.1f %.1f sprint %d eye %.2f times %.4f", now_ms(), dt, late.mx, late.my, late.at, me_dir.load(), late.on, aiming, late.lo, late.hi, P(self + 0x40A)[0], ldf(who + 0xD8), aim_now);
 }
 // Mounted guns and the exoskeleton multiply all that by a factor of the weapon in use (its own turning speed, or that while it is aimed). While the mouse turns them it is 1.
 static void weapon_factor(PPUContext& ctx) { if (cx.kind != 2 || !cx.mouse) return; if (const Joy* j = player_joy(); j && (j->dx || j->dy)) ctx.f[1].d = 1; }

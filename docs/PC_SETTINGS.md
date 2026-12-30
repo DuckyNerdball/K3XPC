@@ -118,6 +118,7 @@ GRAPHICS > ASPECT RATIO: AUTO (the screen's shape, the default), 16:9, 16:10, 21
 
 ## AIM ASSIST and CUSTOM CONTROLS (Killzone 3, 26 December 2026)
 AIM ASSIST is on MOUSE AND KEYBOARD, CUSTOM CONTROLS and its rows on CONTROLLER; both are OFF on a first start. What they do and how they were tested: `docs/INPUT_KZ3.md`. The rows are `k3_pad` (port_menu.cpp, script
+SCALE AIM WITH ZOOM (30 December 2026) stands under AIM ASSIST, OFF on a first start as well: INPUT_KZ3.md.
 word `PORTw`), written in 20 languages. A bar shows its value again only when it is told to (`sliders_moved`), which every step of a row does. While a button is waited for, the pointer and the wheel rest; any key cancels.
 
 ## Trophies (Killzone 3, 27 December 2026)

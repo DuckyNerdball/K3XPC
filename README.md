@@ -14,7 +14,7 @@ The whole campaign has been played through on K3XPC, from the first mission to t
 
 > The download contains nothing of the game: no code, no data, no pictures, no sound. You need your own copy of Killzone 3 and its update. K3XPC never decrypts anything.
 
-**[Download K3XPC 1.2.0](../../releases/latest)** · **[How to set it up on Windows (video)](https://youtu.be/4P264OBBNas)** · **[Showcase (video)](https://youtu.be/_-nyrqvrreQ)**
+**[Download K3XPC 1.2.1](../../releases/latest)** · **[How to set it up on Windows (video)](https://youtu.be/4P264OBBNas)** · **[Showcase (video)](https://youtu.be/_-nyrqvrreQ)**
 
 ## Screenshots
 
@@ -97,7 +97,7 @@ Graphics, display and controls are in PC SETTINGS, in the main menu and the paus
 - Window, borderless or fullscreen.
 
 **Controls**
-- **Mouse and keyboard, built in**: every key can be changed, with separate sensitivity for looking, aiming and vehicles. Hold or toggle for aim, sprint and crouch. Aim assist is off, and can be turned on.
+- **Mouse and keyboard, built in**: every key can be changed, with separate sensitivity for looking, aiming and vehicles. Hold or toggle for aim, sprint and crouch. SCALE AIM WITH ZOOM makes aiming feel the same at every zoom level. It and aim assist are off at first.
 - **Xbox, DualShock 4 and DualSense controllers**, with vibration. Button prompts match what you play with.
 - **Remappable controller**: put actions on the buttons you want, or several on one. With a MODERN layout, five presets of your own, sensitivity, inverted look and swapped sticks. Off at first.
 - **Stick dead zones**: one slider for each stick. Starts at the original.
