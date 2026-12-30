@@ -10,7 +10,7 @@ The whole campaign has been played through on K3XPC, from the first mission to t
 
 > The download contains nothing of the game: no code, no data, no pictures, no sound. You need your own copy of Killzone 3 and its update. K3XPC never decrypts anything.
 
-**[Download K3XPC 1.0.7](../../releases/latest)** · **[How to set it up (video)](https://youtu.be/4P264OBBNas)** · **[Showcase (video)](https://youtu.be/_-nyrqvrreQ)**
+**[Download K3XPC 1.0.8](../../releases/latest)** · **[How to set it up (video)](https://youtu.be/4P264OBBNas)** · **[Showcase (video)](https://youtu.be/_-nyrqvrreQ)**
 
 ## Screenshots
 
