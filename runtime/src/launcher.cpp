@@ -184,6 +184,8 @@ struct Ui {
         case Status::combining: return L"Putting the update together\x2026";
         case Status::no_folder: case Status::no_game: return L"Put the game (a folder or a decrypted .iso) and update 1.14 (with its decrypted EBOOT.elf and added_data_ps3.psarc) in the DATA FOLDER above, then SCAN AGAIN.";
         case Status::iso_problem: case Status::bad_archive: color = BAD; return wide(i.detail);
+        case Status::split_archive: if (!i.detail.empty()) color = BAD; return wide(split_text(i));
+        case Status::joining: return L"Joining the game files\x2026";
         case Status::other_disc: color = BAD; if (i.sfo.title.starts_with("Killzone") && i.sfo.title.ends_with("2")) return L"This is Killzone 2. K3XPC plays Killzone 3 only: put the disc of Killzone 3 (USA BCUS98234, Europe BCES01007 or Asia BCAS25008) and its update 1.14 in the DATA FOLDER, then SCAN AGAIN.";
             return L"This disc is " + wide(i.sfo.title_id) + (i.detail == "other" ? L", and its update holds other game code than K3XPC is made for. Use the disc of Killzone 3 from the USA (BCUS98234), Europe (BCES01007) or Asia (BCAS25008)."
             : L", which K3XPC does not know. It works if it is Killzone 3 and its own update 1.14 is the same game code: put that update with its decrypted EBOOT.elf in the DATA FOLDER, then SCAN AGAIN.");
@@ -231,9 +233,11 @@ struct Ui {
         case Status::build_failed: add(L"TRY AGAIN", [this] { start_build(); }); threads(); add(L"OPEN DATA FOLDER", open_data); choose(); break;
         case Status::building: add(L"CANCEL", [] { if (build) build->cancel = true; }); break;
         case Status::checking: case Status::combining: break;
+        case Status::split_archive: add(L"JOIN GAME FILES", [] { start_join(); }); data_buttons(); break;
+        case Status::joining: add(L"CANCEL", [] { if (joining) joining->cancel = true; }); break;
         default: data_buttons(); break;
         }
-        if (const UpdateState u = updater.state; s != Status::building) { // UPDATE TO .. when there is one, else CHECK FOR UPDATES
+        if (const UpdateState u = updater.state; s != Status::building && s != Status::joining) { // UPDATE TO .. when there is one, else CHECK FOR UPDATES
             if (u == UpdateState::available || u == UpdateState::failed) { buttons.push_back({ u == UpdateState::failed ? L"TRY THE UPDATE AGAIN" : L"UPDATE TO " + wide(updater.version), [] { start_update(); } }); buttons.back().news = true; }
             else buttons.push_back({ u == UpdateState::checking ? L"CHECKING\x2026" : L"CHECK FOR UPDATES", [this] { if (updater.state != UpdateState::checking) { asked = true; look_for_update(true); } } });
             add(L"QUIT", bye); }
@@ -261,7 +265,7 @@ struct Ui {
     std::wstring page_key() {
         std::wstring k; auto add = [&](auto v) { k += std::to_wstring((long long)v); k += L' '; }; RECT cr; GetClientRect(hwnd, &cr); SYSTEMTIME st; GetLocalTime(&st);
         add(cr.right); add(cr.bottom); add(st.wMinute); add(focus); add(by_pad); add(films_ask); k += films_said; add((int)updater.state.load()); add(asked); if (updater.busy()) add((uint64_t)updater.got / 500000); if (build) { add((int)build->stage.load()); add(build->done.load()); add(build->total.load()); }
-        for (auto& b : buttons) k += b.label + L'|'; std::lock_guard g(info_lock); add((int)info.status); if (info.status == Status::building) add((GetTickCount64() - build_started) / 1000); k += info.folder.wstring() + L'|' + info.iso.wstring() + L'|' + info.update.wstring() + L'|' + info.data.wstring() + L'|' + data_folder.wstring() + L'|' + wide(info.detail) + wide(info.note); return k;
+        for (auto& b : buttons) k += b.label + L'|'; std::lock_guard g(info_lock); add((int)info.status); if (info.status == Status::joining && joining) add(joining->done / 50000000); if (info.status == Status::building) add((GetTickCount64() - build_started) / 1000); k += info.folder.wstring() + L'|' + info.iso.wstring() + L'|' + info.update.wstring() + L'|' + info.data.wstring() + L'|' + data_folder.wstring() + L'|' + wide(info.detail) + wide(info.note); return k;
     }
     bool changed() { return page_key() != drawn_key; }
     Com<ID2D1BitmapRenderTarget> layer() { Com<ID2D1BitmapRenderTarget> l; rt->CreateCompatibleRenderTarget(l.put()); if (l) l->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE); return l; }
@@ -315,7 +319,7 @@ struct Ui {
         } else {
         row(L"DATA FOLDER", fs::path(data_folder).make_preferred().wstring() + (chosen_scan.empty() ? L"" : L"   (chosen)"), TEXT, true);
         if (i.status != Status::checking) {
-            row(L"GAME", i.status == Status::iso_problem ? L"\x2717  " + i.iso.filename().wstring() : i.status == Status::bad_archive ? L"\x2717" + where(i.iso.empty() ? i.folder : i.iso).substr(1) : where(i.ps3_game.empty() ? fs::path() : i.iso.empty() ? i.folder : i.iso), i.ps3_game.empty() || i.status == Status::bad_archive ? AMBER : TEXT, true);
+            row(L"GAME", i.status == Status::iso_problem ? L"\x2717  " + i.iso.filename().wstring() : i.status == Status::bad_archive || i.status == Status::split_archive || i.status == Status::joining ? L"\x2717" + where(i.iso.empty() ? i.folder : i.iso).substr(1) : where(i.ps3_game.empty() ? fs::path() : i.iso.empty() ? i.folder : i.iso), i.ps3_game.empty() || i.status == Status::bad_archive || i.status == Status::split_archive || i.status == Status::joining ? AMBER : TEXT, true);
             if (i.status != Status::other_disc) { row(L"UPDATE 1.14", !have_update ? where({}) : have_data ? where(i.update) : L"\x2717" + where(i.update).substr(1) + L"   (its patches are missing)", have_update && have_data ? TEXT : AMBER, true); if (!i.data.empty()) row(L"ITS PATCHES", where(i.data), TEXT, true); }
             if (i.status != Status::other_disc && (!have_update || i.ps3_game.empty())) row(L"REQUIRED", L"Killzone 3 (USA BCUS98234, Europe BCES01007 or Asia BCAS25008) and update " + wide(kGameRequired.app_ver) + L" with its EBOOT and added data decrypted", AMBER); // once all of it is there, STATUS says so
             if (have_update) { const Added& a = i.added; row(L"ADDED DATA", !a.file.empty() ? where(a.file) : a.odd ? L"\x2717  damaged or a different file" : a.locked ? L"\x2717  still encrypted" : L"\x2717  not found", a.file.empty() ? AMBER : TEXT, true); }
@@ -333,6 +337,8 @@ struct Ui {
             else { bar((float)(us == UpdateState::downloading ? .8 * f : us == UpdateState::checking_file ? .8 : us == UpdateState::unpacking ? .8 + .15 * f : .95 + .05 * f));
                 if (us == UpdateState::downloading) swprintf(b, 200, L"Downloading K3XPC %ls from GitHub   %.0f of %.0f MB", wide(updater.version).c_str(), g / 1e6, n / 1e6); else swprintf(b, 200, L"%ls", us == UpdateState::checking_file ? L"Checking the download" : us == UpdateState::unpacking ? L"Unpacking" : L"Installing");
                 say(b, HOT); say(L"Your saves, settings and game files stay as they are. K3XPC restarts by itself and shows what changed."); }
+        } else if (i.status == Status::joining && joining) {
+            const double d = (double)joining->done, n = (double)std::max<uint64_t>(i.split.size, 1); bar((float)std::min(d / n, 1.0)); wchar_t b[100]; swprintf(b, 100, L"Joining data_ps3.psarc   %.1f of %.1f GB", d / 1073741824, n / 1073741824); say(b, HOT); say(L"This happens once. The pieces stay as they are.");
         } else if (i.status == Status::building && build) {
             static const wchar_t* names[] = { L"", L"Checking the EBOOT", L"Translating the game's code", L"Translating the SPU programs", L"Compiling", L"Linking", L"Collecting the shaders from your copy", L"Preparing the shaders for your graphics card", L"Done", L"Failed", L"Cancelled" };
             const BuildStage s = build->stage; const uint32_t d = build->done, n = build->total; const double el = (GetTickCount64() - build_started) / 1000.0; const bool only = build->shaders_only; const float from = only ? .03f : .70f;
@@ -400,8 +406,8 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         else if (w == VK_RETURN || w == VK_SPACE) ui->activate(); else if (w == VK_ESCAPE) ui->back();
         return 0;
     case WM_CLOSE: if (ui) ui->quit = true; return 0;
-    case WM_ACTIVATE: if (ui) ui->active = LOWORD(w) != WA_INACTIVE; if (ui && LOWORD(w) != WA_INACTIVE) { Status st; { std::lock_guard g(info_lock); st = info.status; } // back from Explorer: look at the data folder again
-        if (st == Status::no_folder || st == Status::no_game || st == Status::other_disc || st == Status::bad_archive || st == Status::no_update || st == Status::no_update_data || st == Status::no_added_data || st == Status::no_eboot || st == Status::encrypted || st == Status::other_copy || st == Status::not_elf) check(); } break;
+    case WM_ACTIVATE: if (ui) ui->active = LOWORD(w) != WA_INACTIVE; if (ui && LOWORD(w) != WA_INACTIVE) { Status st; bool failed; { std::lock_guard g(info_lock); st = info.status; failed = !info.detail.empty(); } // back from Explorer: look at the data folder again
+        if (st == Status::no_folder || st == Status::no_game || st == Status::other_disc || st == Status::bad_archive || (st == Status::split_archive && !failed) || st == Status::no_update || st == Status::no_update_data || st == Status::no_added_data || st == Status::no_eboot || st == Status::encrypted || st == Status::other_copy || st == Status::not_elf) check(); } break;
     }
     return DefWindowProcW(h, m, w, l);
 }
@@ -457,7 +463,7 @@ static LaunchChoice run_page(bool checked = false) {
         }
     }
     if (getenv("KZ_LAUNCHER_COST")) kz_log("launcher: cost %.3f ms a frame, of it what glows %.3f, handing it over and waiting for the monitor %.3f; %d frames, the page %d times", 1000 * u.cost / std::max(u.cost_n, 1), 1000 * u.cost_glow / std::max(u.cost_n, 1), 1000 * u.cost_wait / std::max(u.cost_n, 1), u.cost_n, u.page_n);
-    if (build) build->cancel = true; if (build_thread.joinable()) build_thread.join(); updater.cancel = true; if (update_thread.joinable()) update_thread.join();
+    end_join(); if (build) build->cancel = true; if (build_thread.joinable()) build_thread.join(); updater.cancel = true; if (update_thread.joinable()) update_thread.join();
     if (u.updated) { u.choice = {}; restart_updated(); }
     DestroyWindow(u.hwnd); UnregisterClassW(c.lpszClassName, c.hInstance); ui = nullptr;
     return u.choice;                                                // u and its COM objects go here, before CoUninitialize

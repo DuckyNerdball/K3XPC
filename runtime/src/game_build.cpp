@@ -160,8 +160,8 @@ bool game_build_current(const fs::path& root, const fs::path& eboot, const fs::p
     std::ifstream f(out / "k3xpc_game.stamp"); std::string s; f >> s; return s == stamp_of(game_tools_root(), seg);
 }
 
-static PackState pack_check(const fs::path& file) {
-    std::error_code ec; const uint64_t size = fs::file_size(file, ec); if (ec || size < 32) return PackState::damaged; std::ifstream f(file, std::ios::binary); std::vector<uint8_t> h(32); if (!f.read((char*)h.data(), 32)) return PackState::damaged;
+static PackState pack_check(const fs::path& file, uint64_t whole_size = 0) { // whole_size: of all pieces, when the file is the first one of a split archive
+    std::error_code ec; uint64_t size = fs::file_size(file, ec); if (!ec && whole_size) size = whole_size; if (ec || size < 32) return PackState::damaged; std::ifstream f(file, std::ios::binary); std::vector<uint8_t> h(32); if (!f.read((char*)h.data(), 32)) return PackState::damaged;
     if (!memcmp(h.data(), "NPD", 4) || !memcmp(h.data(), "SCE", 4)) return PackState::encrypted; if (memcmp(h.data(), "PSAR", 4)) return PackState::damaged;
     auto be = [&](size_t at, int n) { uint64_t v = 0; while (n--) v = v << 8 | h[at++]; return v; }; const uint64_t toc = be(12, 4), each = be(16, 4), count = be(20, 4), block = be(24, 4);
     if (each != 30 || !count || !block || toc > size || toc > (64u << 20) || 32 + count * each > toc) return PackState::damaged;
@@ -204,6 +204,42 @@ std::string archive_problem(const fs::path& a) {
     if (n >= 4 && (!memcmp(h, "NPD", 4) || !memcmp(h, "SCE", 4))) return "data_ps3.psarc is still encrypted: " + where + "\nK3XPC never decrypts game files. Decrypt it with your own tools first, as with the EBOOT.";
     if (std::all_of(h, h + n, [](unsigned char c) { return c == 0; })) return "data_ps3.psarc starts with zeros, so the copy is incomplete or damaged: " + where + "\nCopy it again from your game.";
     return "data_ps3.psarc is not a PSARC archive, so it is damaged or not this game's: " + where + "\nCopy it again from your game.";
+}
+
+SplitArchive split_find(const fs::path& usrdir) {
+    static const std::string name = "data_ps3.psarc."; struct Part { uint32_t n; size_t digits; fs::path p; uint64_t size; }; std::vector<Part> all; SplitArchive r; std::error_code ec;
+    for (fs::directory_iterator i(usrdir, ec), e; !ec && i != e; i.increment(ec)) {
+        const fs::path file = i->path().filename(); std::string n; for (const auto c : file.native()) n += (unsigned)c < 128 ? (char)tolower((int)c) : '?'; std::error_code x; if (n.compare(0, name.size(), name) || !i->is_regular_file(x)) continue;
+        const std::string t = n.substr(name.size()); if (t.empty() || t.size() > 6 || !std::all_of(t.begin(), t.end(), [](char c) { return c >= '0' && c <= '9'; })) continue; const uint64_t size = i->file_size(x); all.push_back({ (uint32_t)std::stoul(t), t.size(), i->path(), x ? 0 : size });
+    }
+    if (all.empty()) return r; std::sort(all.begin(), all.end(), [](const Part& a, const Part& b) { return a.n < b.n; });
+    auto called = [&](uint32_t n) { std::string t = std::to_string(n); while (t.size() < all[0].digits) t = "0" + t; return name + t; }; const std::string again = ". Copy the pieces again from your game.";
+    for (auto& p : all) { r.part.push_back(p.p); r.size += p.size; }
+    const uint32_t first = all[0].n >= 66600 ? 66600 : all[0].n > 1 ? 0 : all[0].n; // 66600 on: PS3 tools; 0 or 1 on: other splitters
+    for (size_t k = 0; k < all.size(); k++) {
+        if (all[k].n != first + k) { r.problem = "The game's data_ps3.psarc is split into pieces, and " + called(first + (uint32_t)k) + " is missing" + again; return r; }
+        if (!all[k].size || (k + 1 < all.size() ? all[k].size != all[0].size : all[k].size > all[0].size)) { r.problem = "The game's data_ps3.psarc is split into pieces, and they do not fit together: " + called(all[k].n) + " has another size than the first one" + again; return r; }
+    }
+    std::ifstream f(all[0].p, std::ios::binary); char h[4]{}; f.read(h, 4);
+    if (f && (!memcmp(h, "NPD", 3) || !memcmp(h, "SCE", 3))) r.problem = "The game's data_ps3.psarc is split into pieces and still encrypted. K3XPC never decrypts game files. Decrypt it with your own tools first, as with the EBOOT.";
+    else if (!f || memcmp(h, "PSAR", 4) || archive_kind(f) != Archive::game) r.problem = "The pieces of data_ps3.psarc are damaged, or not Killzone 3's" + again;
+    else if (pack_check(all[0].p, r.size) != PackState::whole) { char gb[32]; snprintf(gb, sizeof gb, "%.1f GB", r.size / 1073741824.); r.problem = "The game's data_ps3.psarc is split into pieces, and the last ones are missing: " + std::to_string(all.size()) + " pieces with " + gb + " are there, about 9 GB are needed" + again; }
+    return r;
+}
+std::string split_join(const SplitArchive& s, std::atomic<uint64_t>& done, const std::atomic<bool>& cancel) {
+    done = 0; if (s.part.empty() || !s.problem.empty()) return s.problem.empty() ? "there are no pieces" : s.problem;
+    const fs::path to = s.part[0].parent_path() / "data_ps3.psarc", tmp = s.part[0].parent_path() / "data_ps3.psarc.joining"; std::error_code ec; if (fs::exists(to, ec)) return "there is a data_ps3.psarc already";
+    fs::remove(tmp, ec); char b[200]; auto gb = [](uint64_t n) { return n / 1073741824.; };
+    if (const auto room = fs::space(to.parent_path(), ec); !ec && room.available < s.size + (64u << 20)) { snprintf(b, sizeof b, "%.1f GB of free space are needed on this drive, and %.1f GB are there", gb(s.size) + .1, gb(room.available)); return b; }
+    auto undo = [&](std::string why) { std::error_code x; fs::remove(tmp, x); return why; };
+    { std::ofstream o(tmp, std::ios::binary | std::ios::trunc); if (!o) return undo("K3XPC may not write into this folder"); std::vector<char> buf(8u << 20);
+        for (const fs::path& p : s.part) { std::ifstream f(p, std::ios::binary); uint64_t left = fs::file_size(p, ec); if (!f || ec) return o.close(), undo(p.filename().string() + " cannot be read");
+            while (left) { if (cancel) return o.close(), undo("cancelled"); const size_t n = (size_t)std::min<uint64_t>(left, buf.size()); if (!f.read(buf.data(), (std::streamsize)n)) return o.close(), undo(p.filename().string() + " cannot be read to its end");
+                if (!o.write(buf.data(), (std::streamsize)n)) { o.close(); return undo(done > (3900ull << 20) && done < (4100ull << 20) ? "this drive takes no file over 4 GB (FAT32). Move the game to another drive" : "writing the file failed"); } left -= n; done += n; } }
+        o.close(); if (!o) return undo("writing the file failed"); }
+    if (const uint64_t n = fs::file_size(tmp, ec); ec || n != s.size) return undo("the joined file has the wrong size");
+    if (std::string why = archive_problem(tmp); !why.empty()) return undo("the joined file is not whole"); if (cancel) return undo("cancelled");
+    fs::rename(tmp, to, ec); return ec ? undo("the joined file could not be given its name") : std::string();
 }
 
 bool game_build_run(GameBuild& b) {

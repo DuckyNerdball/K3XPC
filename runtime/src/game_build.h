@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <mutex>
 #include <string>
+#include <vector>
 
 // The copy K3XPC is made for: the disc with update 1.14 installed, whose decrypted EBOOT is the one built (its loaded segments' SHA-256)
 struct GameRequired { const char* title_id; const char* app_ver; const char* segments_sha256; };
@@ -50,6 +51,11 @@ bool game_build_current(const std::filesystem::path& root, const std::filesystem
 constexpr int kShaderTranslator = 2; // raise when the shader translator writes other code for the same programs: the driver's cache is of no use then, and the launcher has the shaders prepared again
 // data_ps3.psarc: what is wrong with it, in words for the player (missing, encrypted, cut off, or another archive under its name); empty when it is the game's
 std::string archive_problem(const std::filesystem::path& file);
+// data_ps3.psarc in pieces (data_ps3.psarc.66600, .66601 ..): PS3 tools split it for FAT32 drives, which hold no file over 4 GB (issue 60). All of them are looked at before anything is offered.
+struct SplitArchive { std::vector<std::filesystem::path> part; uint64_t size = 0; std::string problem; }; // part: in order, empty without pieces; problem: why they cannot be joined, in words for the player
+SplitArchive split_find(const std::filesystem::path& usrdir);
+// Puts them together as data_ps3.psarc beside them, and leaves the pieces as they are. Empty when it worked, else why not; nothing half done stays under the game's name.
+std::string split_join(const SplitArchive& s, std::atomic<uint64_t>& done, const std::atomic<bool>& cancel);
 // The update's added data, decrypted by the player: whole, still encrypted, or neither (damaged, or another archive)
 enum class PackState { whole, encrypted, damaged };
 PackState added_check(const std::filesystem::path& file);

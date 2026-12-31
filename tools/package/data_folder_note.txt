@@ -18,4 +18,5 @@ For example:
 
 Other discs of Killzone 3 have not been tested. They work if their own update 1.14 holds the same game code; K3XPC checks it.
 
-Then press SCAN AGAIN in K3XPC (or start it again). K3XPC only reads these files: it never changes them.
+Then press SCAN AGAIN in K3XPC (or start it again). K3XPC only reads these files. It changes nothing here unless you
+ask it to, with REMOVE 3D FILMS or JOIN GAME FILES.

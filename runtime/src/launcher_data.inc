@@ -162,17 +162,18 @@ const char* const kDataFolderNote =
     "\r\n"
     "Other discs of Killzone 3 have not been tested. They work if their own update 1.14 holds the same game code; K3XPC checks it.\r\n"
     "\r\n"
-    "Then press SCAN AGAIN in K3XPC (or start it again). K3XPC only reads these files: it never changes them.\r\n";
+    "Then press SCAN AGAIN in K3XPC (or start it again). K3XPC only reads these files. It changes nothing here unless you\r\n"
+    "ask it to, with REMOVE 3D FILMS or JOIN GAME FILES.\r\n";
 void make_data_folder(const fs::path& f) {
     std::error_code ec; fs::create_directories(f, ec); const fs::path note = f / "READ ME - WHAT GOES HERE.txt";
     if (!fs::exists(note, ec)) std::ofstream(note, std::ios::binary) << kDataFolderNote;
 }
 
 // ---- what the launcher knows about the copy
-enum class Status { checking, combining, no_folder, no_game, iso_problem, other_disc, bad_archive, no_update, no_update_data, no_added_data, no_eboot, encrypted, not_elf, other_copy, needs_build, needs_shaders, building, build_failed, ready };
+enum class Status { checking, combining, no_folder, no_game, iso_problem, other_disc, bad_archive, split_archive, joining, no_update, no_update_data, no_added_data, no_eboot, encrypted, not_elf, other_copy, needs_build, needs_shaders, building, build_failed, ready };
 struct Info {
     bool from_data_folder = false; // found in UPDATE AND GAME DATA HERE (else in the folders k3xpc.cfg names, from before)
-    Status status = Status::checking; fs::path folder, iso, ps3_game, update, eboot, data, combined; Sfo sfo, update_sfo; std::string detail; bool have_update = false; Added added; Dlc dlc; Films3d films; std::string note; // have_update: 1.14 is there, by its EBOOT or by its papers; note: what is odd about it, though it works. folder: the disc's (holding PS3_GAME); iso: the file it was opened from, if it is one; update: update 1.14's; data: where its patches are, when not there; combined: put together, what the game runs
+    Status status = Status::checking; fs::path folder, iso, ps3_game, update, eboot, data, combined; Sfo sfo, update_sfo; std::string detail; bool have_update = false; Added added; Dlc dlc; Films3d films; SplitArchive split; std::string note; // have_update: 1.14 is there, by its EBOOT or by its papers; note: what is odd about it, though it works. folder: the disc's (holding PS3_GAME); iso: the file it was opened from, if it is one; update: update 1.14's; data: where its patches are, when not there; combined: put together, what the game runs
 };
 std::mutex info_lock; Info info; std::atomic<int> check_serial{ 0 };
 std::unique_ptr<GameBuild> build; std::thread build_thread; ULONGLONG build_started = 0;
@@ -215,6 +216,8 @@ void check() {
         if (r.status == Status::iso_problem) {} // said already
         else if (r.ps3_game.empty() || r.sfo.title_id.empty()) r.status = Status::no_game;
         else if (!gv && u.eboot != EbootState::ok) { r.status = Status::other_disc; r.detail = u.eboot == EbootState::other_copy ? "other" : ""; } // a disc K3XPC does not know: its update's EBOOT tells whether it is the same game
+        else if (std::error_code ec; !r.ps3_game.empty() && r.iso.empty() && !fs::exists(r.ps3_game / "USRDIR/data_ps3.psarc", ec) && !(r.split = split_find(r.ps3_game / "USRDIR")).part.empty()) { // in pieces: JOIN GAME FILES
+            r.status = r.split.problem.empty() ? Status::split_archive : Status::bad_archive; if (!r.split.problem.empty()) r.detail = r.split.problem + " Then SCAN AGAIN."; kz_log("launcher: %s: data_ps3.psarc is in %d pieces, %llu bytes%s%s", utf8(r.folder).c_str(), (int)r.split.part.size(), (unsigned long long)r.split.size, r.split.problem.empty() ? "" : ": ", r.split.problem.c_str()); }
         else if (std::string why = archive_problem(r.ps3_game / "USRDIR/data_ps3.psarc"); !why.empty()) { r.status = Status::bad_archive; r.detail = why + (why.ends_with('.') ? " Then SCAN AGAIN." : ""); kz_log("launcher: %s: %s", utf8(r.folder).c_str(), why.c_str()); }
         else if (!p.found) r.status = Status::no_update;
         else if (u.eboot != EbootState::ok && !r.have_update) { r.status = Status::no_update; r.detail = name + " " + called + ", and " + (u.eboot == EbootState::missing ? "it has no EBOOT" : u.eboot == EbootState::encrypted ? "its EBOOT is still encrypted" : "its EBOOT is not update 1.14's"); }
@@ -232,7 +235,20 @@ void check() {
                 r.combined = root / "userdata/update" / r.sfo.title_id; const ULONGLONG t0 = GetTickCount64(); ok = combine(u.folder, u.elf, p.data.folder, r.combined, papers ? "" : update_sfo_for(r.sfo.title_id), r.detail); kz_log("launcher: combined in %.1f s%s%s", (GetTickCount64() - t0) / 1000.0, ok ? "" : ": ", ok ? "" : r.detail.c_str()); if (!ok) r.status = Status::no_update_data; r.eboot = r.combined / "USRDIR/EBOOT.elf"; }
             if (ok) r.status = !game_build_current(root, r.eboot, root / "game") ? Status::needs_build : game_shaders_ready(root / "game", root / "userdata/gpu", packs_id(r.dlc.file)) ? Status::ready : Status::needs_shaders;
         }
+        if (r.iso.empty() && !r.ps3_game.empty() && r.split.part.empty() && (int)r.status > (int)Status::joining) if (const SplitArchive s = split_find(r.ps3_game / "USRDIR"); s.part.size() > 1) { char t[200]; snprintf(t, sizeof t, "The %d pieces of data_ps3.psarc are not needed any more. You can delete them (%.1f GB).", (int)s.part.size(), s.size / 1073741824.); r.note += (r.note.empty() ? "" : " ") + std::string(t); } // joined
         if (r.iso.empty() && (r.status == Status::ready || r.status == Status::needs_build || r.status == Status::needs_shaders)) r.films = films3d_find(r.ps3_game); // what the launcher can offer to remove (films3d.h)
         std::lock_guard g(info_lock); if (serial == check_serial) info = r;
     } catch (const std::exception& e) { kz_log("launcher: looking through %s failed: %s", utf8(data_folder).c_str(), e.what()); Info r; r.status = Status::no_game; std::lock_guard g(info_lock); if (serial == check_serial) info = r; } }).detach();
+}
+// JOIN GAME FILES: data_ps3.psarc from its pieces (split_join), on a thread of its own. The pieces stay.
+struct Joining { std::atomic<uint64_t> done{ 0 }; std::atomic<bool> cancel{ false }; SplitArchive split; }; std::unique_ptr<Joining> joining; std::thread join_thread;
+void end_join() { if (joining) joining->cancel = true; if (join_thread.joinable()) join_thread.join(); }
+void start_join() {
+    end_join(); { std::lock_guard g(info_lock); if (info.status != Status::split_archive) return; ++check_serial; joining = std::make_unique<Joining>(); joining->split = info.split; info.detail.clear(); info.status = Status::joining; }
+    join_thread = std::thread([j = joining.get()] { std::string why; try { why = split_join(j->split, j->done, j->cancel); } catch (const std::exception& e) { why = e.what(); }
+        kz_log("launcher: joining data_ps3.psarc: %s", why.empty() ? "done" : why.c_str()); if (why.empty()) return check(); std::lock_guard g(info_lock); info.status = Status::split_archive; if (!j->cancel) info.detail = why; });
+}
+std::string split_text(const Info& i) { // what to do now
+    char t[400]; const double gb = i.split.size / 1073741824.; if (!i.detail.empty()) return "The game files were not joined: " + i.detail + ". The pieces are as they were.";
+    snprintf(t, sizeof t, "The game's data_ps3.psarc is split into %d pieces, as PS3 tools do for FAT32 drives. JOIN GAME FILES makes one file of them, beside them (%.1f GB). The pieces stay as they are.", (int)i.split.part.size(), gb); return t;
 }
