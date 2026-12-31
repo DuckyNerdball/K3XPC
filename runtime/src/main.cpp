@@ -3,6 +3,7 @@
 #include "runtime.h"
 #include "game_build.h"
 #include "launcher.h"
+#include "launcher_online.h"
 #include "rsx_backend.h"
 #include "hle.h"
 #include "kbm.h"
@@ -82,6 +83,7 @@ int main(int argc, char** argv) {
     if (argc == 3 && !strcmp(argv[1], "--no-memory")) { // the game that ended for want of memory says so (runtime.cpp, memory_told); before anything touches the logs
         MessageBoxW(nullptr, text_wide(tr("Windows has run out of memory, so the game had to close. Close other programs and start it again.", atoi(argv[2]))).c_str(), L"K3XPC", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST); return 0; }
 #endif
+    launcher_args(argc, argv);
 #ifdef K3XPC_GUI
     // K3XPC.exe is a windowed program: started from Explorer it has nowhere to print, so its log goes to <install>/userdata/k3xpc.log.
     // Given somewhere (a redirected file, or the pipe of the launcher's own --prepare-shaders), it keeps it; --build-game from a
