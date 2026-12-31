@@ -42,11 +42,22 @@ arithmetic, effects at the console's 640x360). The 14 seconds contain the moment
 
 Below 60 for good: only the opening of Icy Incursion (the flight over the sea, 118 ms of processor time a frame: 8 threads at 3 GHz are full and the 15 W used up). Its time is spread thinly: the largest single program, skinning (wws55), is 11 % of it.
 
+## Online play
+
+ONLINE on the setup screen, once the game is ready, as on Windows ([ONLINE.md](ONLINE.md)). It is off until a server is chosen there. Everything goes with the Deck's buttons: right and left change between the buttons and a list, and names are typed on a keyboard drawn on the page, or on Steam's (STEAM + X, or STEAM'S KEYBOARD).
+An invitation is a copied link or a `.k2invite` file. CHOOSE FOLDER, REBUILD GAME CODE, REMOVE 3D FILMS, the graphics clock and CHECK FOR UPDATES are under TOOLS once the game is ready.
+
+- **A socket has a number that is never used again**, and closing it wakes whoever waits for it. On Linux itself that thread would wait for ever, or read what is for the next socket (`tests/online/test_sockets.cpp`, the same checks on both systems).
+- **The player's key** is sealed with a secret of this user, `~/.local/share/K2XPC/online-secret` (the account is the same one in K2XPC), as Linux has nothing like DPAPI that is there in Game Mode. Without that file `player.cfg` cannot be read; a saved account file can.
+- Tests: `online_tests` needs no game. `KZ_UI_SIZE=1280x800` sets the size of the page that `KZ_UI_OUT` writes, `KZ_LAUNCHER_CLIP=FILE` stands for the clipboard, `KZ_ONLINE_PUBLIC=FILE` for the list of public servers.
+- Not tried on a Deck yet, only on a Linux laptop.
+
 ## How it is made
 
 | Part | Where |
 |---|---|
 | The part of Win32 the runtime uses | `linux/include/winlite`, `linux/src/winlite.cpp` |
+| Online play: Winsock, and Windows' cryptography, certificates and TLS, for the shared sources | `linux/src/winsock.cpp`, `linux/src/wincrypt.cpp`; Mbed TLS, `linux/mbedtls` |
 | Window, controllers, text, films, Steam's library, setup screen | `linux/src` (as in K2XPC) |
 | The graphics clock (1000 MHz while playing) | `linux/src/deck_clock.cpp` |
 | Game code in large pages | `linux/src/huge_text.cpp` |
@@ -58,6 +69,8 @@ Below 60 for good: only the opening of Icy Incursion (the flight over the sea, 1
 
 Rule: neither `runtime/include/kz` nor the recompilers nor the Windows sdk change for Linux, or every Windows player has to build again. What Linux needs differently in the game code goes through `prefix.h` and flags (`linux/targets.py`
 for development, `game_build.cpp` for the player's Deck: keep the two alike).
+
+Once before the first build: `bash linux/sources.sh` fetches and checks Mbed TLS 4.1.2, for online play.
 
 Building, on Windows from `port/`: `. ./env.sh; . linux/tc.sh; python linux/ninja.py; ninja -f build/linux/build.ninja build/linux/K3XPC` (also `build/linux/k3xpc_game.so`, `ppurecomp`, `jobrun`, the test programs). With counts: `KZ_PGO_RT=use`.
 

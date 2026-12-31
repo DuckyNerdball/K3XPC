@@ -131,6 +131,8 @@ the engine scrolls and fades a text that is taller than its box. The pop-up stan
 The game's own 3D, OFF by default: main menu > OPTIONS > SET UP 3D TV, with our row 3D FORMAT (SIDE BY SIDE, TOP AND BOTTOM). Always 16:9. docs/STEREO3D.md.
 
 ## CHEATS (Killzone 3, 29 December 2026)
+**Not in online play.** From the sign-in at a server to the sign-out, and in a match with others until its level ends, none of them does anything, whatever is set (`play` in cheats.cpp, `net_online` in net.cpp), and the mouse's AIM ASSIST is off (`aim_assist_now`). The settings stay and count again in the campaign, Co-op and BOTZONE.
+
 The last entry of PC SETTINGS, as in Killzone 2 (`cheats.cpp`, whose head says which question of the engine each answers): INFINITE AMMO (OFF, WITH RELOADING, NO RELOADING), INFINITE GRENADES, GOD MODE (OFF, WITH HIT EFFECTS, NO HIT EFFECTS),
 CROSSHAIR ON ELITE; in the main menu also UNLOCK ALL LEVELS and UNLOCK ELITE DIFFICULTY. All OFF at first, 20 languages, at once in play. In port_settings.txt: `cheat_ammo` 0 to 2, `cheat_grenades`, `cheat_god` 0 to 2, `cheat_crosshair`, `cheat_levels`,
 `cheat_elite`. The page stands in place of COMMON/DEBUGLOADINGHINTS, which nothing opens. The two unlocks are played in a campaign of their own, `<save>-CHEATS`, a copy of the player's at first; the player's own save is not written meanwhile.

@@ -2,7 +2,7 @@
 
 What a player gets is a folder `K3XPC` without anything of the game: `K3XPC.exe` starts the launcher, finds the player's own copy, builds the game code from it and has the graphics driver compile every
 shader. It is K2XPC's launcher made over for Killzone 3 1.14: `runtime/src/launcher.cpp` (window), `launcher_data.inc` (finding the copy), `game_build.cpp` (building), `updater.cpp`, `iso.cpp`.
-Left out on purpose: the PS3 controller setup. The map packs are optional (see "Map packs" below).
+The ONLINE pages are `launcher_online.cpp` and `launcher_entry.cpp` (docs/ONLINE.md). Left out on purpose: the PS3 controller setup. The map packs are optional (see "Map packs" below).
 
 ## What it looks for
 Folders of any name in `UPDATE AND GAME DATA HERE` (or the one from CHOOSE FOLDER): the disc BCUS98234 (USA), BCES01007 (Europe) or BCAS25008 (Asia; all the same data; a folder with PS3_GAME, or a decrypted .iso), update 1.14 with a decrypted `USRDIR/EBOOT.elf` and both
