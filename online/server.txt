@@ -6,4 +6,4 @@
 #
 # is what a line looks like. A server for Killzone 3 makes the link itself.
 #
-# No server is on the list yet.
+https://github.com/dodoflump/K3XPC#join=kz3.kxpc.online/423fd43227d007c2eb90e390243f390fff316f16927371784c107a0b555851e2:10444
