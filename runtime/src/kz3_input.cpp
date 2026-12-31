@@ -365,11 +365,11 @@ static bool locks_on(u32 weapon) { // +23C and +248 its two ejectors, with their
     const u32 part = ld32(P(weapon + 0x174)), f = mapped(part) ? ld32(P(part + 0x34)) : 0; if (!mapped(f) || ld32(P(f)) != 0x6CF580) return false; // knives, grenades and tools have no ejectors; guns and the jetpack do
     for (u32 at : { 0x23Cu, 0x248u }) { const u32 e = ld32(P(weapon + at)), d = mapped(e) ? ld32(P(e + 8)) : 0; if (mapped(d) && (P(d + 0x90)[0] || ldf(d + 0x94) > 0 || P(d + 0x181)[0])) return true; } return false;
 }
-static bool aim_free(PPUContext& ctx, u8* base, u32 who) { static const bool keep = getenv("KZ_AIM_ASSIST") != nullptr; /* tests: as on the console */ return !aim_assist && (!keep || net_online()) && keys_play(ctx, base, who); }
+static bool aim_free(PPUContext& ctx, u8* base, u32 who) { static const bool keep = getenv("KZ_AIM_ASSIST") != nullptr; /* tests: as on the console */ return !aim_assist_now() && (!keep || net_online()) && keys_play(ctx, base, who); }
 // tests, KZ_AIM_LOG=1: once a second how often each place in the code searched and found a target, and how far the soldier's shots go beside his view
 static void aim_log(u32 from, bool found, float beside, u32 self) {
     static const bool on = getenv("KZ_AIM_LOG") != nullptr; if (!on) return; static std::mutex m; std::lock_guard g(m); struct N { u32 asked = 0, found = 0; float most = 0; }; static std::map<u32, N> n; static u64 next; N& x = n[from]; x.asked++; x.found += found; x.most = std::max(x.most, beside);
-    if (const u64 t = now_ms(); t > next) { next = t + 1000; for (auto& [k, v] : n) kz_log("aim: %08X asked %u found %u beside %.2f degrees, AIM ASSIST %s, keyboard %d", k, v.asked, v.found, v.most, aim_assist ? "on" : "off", (int)kbm_active()); n.clear(); }
+    if (const u64 t = now_ms(); t > next) { next = t + 1000; for (auto& [k, v] : n) kz_log("aim: %08X asked %u found %u beside %.2f degrees, AIM ASSIST %s, keyboard %d", k, v.asked, v.found, v.most, aim_assist_now() ? "on" : "off", (int)kbm_active()); n.clear(); }
 }
 HOOK(0069E348) { // the soldier aims: (controller). It keeps the target at +28 and the direction of the shot at +6C
     const u32 self = (u32)ctx.r[3], who = ld32(P(self + 0x20)); u32 weapon = 0; const bool off = mem_ok(who) && aim_free(ctx, base, who) && guest_ask(ctx, base, 0x61F8F8, weapon, who) && mapped(weapon) && !locks_on(weapon);
