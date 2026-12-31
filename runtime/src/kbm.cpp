@@ -90,7 +90,7 @@ static void mouse_event(int dx, int dy) { if (!dx && !dy) return; if (static con
     if (kbm_time >= pad_time) kbm_time = t_now; else { static u64 began; static int far_; if (t_now - began > 300) { began = t_now; far_ = 0; } if ((far_ += abs(dx) + abs(dy)) > 40) kbm_time = t_now; } // while a controller is in use, a table that shakes is not a hand on the mouse
     if (!view) return; // the hand is on a menu's pointer: the view must not make up for it afterwards (issue 43). No tick runs while the game is paused, so the first one after it got all of it at once
     static Turning t; const auto [round, straight] = t.add(dx, dy, t_now); circled += (s64)std::lround(round * 1000); sided += (s64)straight; }
-bool kbm_active() { return kbm_time >= pad_time; }
+bool kbm_active() { return kbm_time >= pad_time; } unsigned long long kbm_idle() { return now_ms() - kbm_time; }
 void kbm_pad_used() { pad_time = now_ms(); }
 
 // Real-time cut scenes: kz3_cutscene.cpp knows when one plays.

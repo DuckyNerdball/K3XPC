@@ -18,6 +18,7 @@ std::string kbm_key_name(int key);                                     // as pri
 bool kbm_active();                                                     // the keyboard or the mouse was used last, not a controller
 bool kbm_cut_scene();                                                  // the game plays a cut scene now (it asks whether its skip button is down, not fire), whatever device is in use
 void kbm_pad_used();                                                   // a controller was used just now
+unsigned long long kbm_idle();                                         // milliseconds since a key or the mouse was used
 // The rows of the options page: first the settings, then one per action, last "reset". Kept as text in userdata/controls.txt.
 enum : int { ROW_INVERT, ROW_ASSIST, ROW_AIM, ROW_SPRINT, ROW_CROUCH, ROW_ACTIONS, ROW_RESET = ROW_ACTIONS + A_COUNT, ROW_COUNT };
 const char* kbm_row_label(int row);

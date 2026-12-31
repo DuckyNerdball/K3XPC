@@ -325,6 +325,7 @@ static bool k3_trophy_list(std::string& s) {
 // player to look at their connection, or say that they cancelled the login. What is really the case: the servers are gone. No error code, it says nothing.
 static const char* const k3_servers = "Killzone 3's online servers have been shut down. Multiplayer and downloadable content are no longer available.";
 static bool k3_neterror(std::string& s) {
+    if (getenv("KZ_NET")) return true; // online play is on: the game's own words
     return replace_once(s, "function OnPageOn()" + nl, k3_lang_function() + "function OnPageOn()" + nl + "PortGamePageOn()" + nl + "PortLang()" + nl + "gRoot:GetTag(\"txt_errormsg\"):SetValue(ceTrace(\"PORTA-4\"))" + nl + "gRoot:GetTag(\"txt_errorcode\"):SetValue(\" \")" + nl + "end" + nl + "function PortGamePageOn()" + nl);
 }
 // CONTROLLER: VIBRATION, the dead zones of the sticks, and below them CUSTOM CONTROLS (pad_map.h), row by row as pad_map.cpp has them. A value or a slider is a select of three values that all say the same, and going to the first or the last is a step; a row that is pressed

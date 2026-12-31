@@ -151,12 +151,13 @@ int main(int argc, char** argv) {
     if (const char* e = kz_game_attach(module.c_str())) { fprintf(stderr, "%s: %ls\n", e, module.c_str()); return 1; }
     u32 code = ld32(g_mem + (u32)entry);
     if (code < kz_text_begin || code >= kz_text_end || !kz_func_table[(code - kz_text_begin) / 4]) { fprintf(stderr, "this EBOOT does not match the recompiled code\n"); return 1; }
+    fs_init(eboot_path.c_str(), user_path.c_str()); // before anybody asks for an import: with that online play starts, and it reads the player's folder
     u32 named = 0, done = 0;
     for (u32 i = 0; i < kz_import_count; i++) if (const char* n = import_name(kz_imports[i].nid)) { named++; done += import_lookup(n) != nullptr; }
     memory_log();
     kz_log("loaded: entry %08X, %u functions, %u imports (%u named, %u implemented)", code, kz_func_count, kz_import_count, named, done);
 
-    fs_init(eboot_path.c_str(), user_path.c_str()); port_settings_load(); port_menu_init(); kbm_init(); movie_pause_start();
+    port_settings_load(); port_menu_init(); kbm_init(); movie_pause_start();
 
     // process arguments, laid out on the main stack
     GuestThread* t = thread_new((u32)entry, 0, 1001, 0x100000, "main", false);

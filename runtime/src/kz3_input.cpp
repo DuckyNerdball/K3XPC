@@ -1,6 +1,7 @@
 // Keyboard and mouse in Killzone 3 1.14, as in K2XPC (docs/INPUT_KZ3.md, "Keyboard and mouse"): nothing passes through a controller. The engine's joystick object is asked in a handful of
 // functions "is this action down", "where does the player walk", "how far does the view turn", and those are answered from the keys and from the raw mouse counts (kbm.cpp).
 #include "cheats.h"
+#include "net.h"
 #include "kbm_state.h"
 #include "hands.h"
 #include "hle.h"
@@ -142,10 +143,11 @@ ASK(004DE36C, if (s & 1) ctx.r[3] = 255)                               // how fa
 ASK(004D4218, j->fn[f] = (s | 4) & ~3u; share_drop(at, f, true))                                // ignored until let go
 ASK(004DE444, j->fn[f] = s & ~2u; share_drop(at, f, false))                                      // no longer new
 
+bool pad_life_shown(); // input.cpp
 static thread_local bool steering;                                     // the ice saw asks (6445E0)
 HOOK(004DD428) { // walking: (joystick, float* right, float* forward, curve). Keys give the full value at once.
     const u32 at = (u32)ctx.r[3], px = (u32)ctx.r[4], py = (u32)ctx.r[5]; orig_004DD428(ctx, base); Joy* j = joy(at); if (!j) return;
-    const int x = (int)(j->st[A_RIGHT] & 1) - (int)(j->st[A_LEFT] & 1), y = (int)(j->st[A_FORWARD] & 1) - (int)(j->st[A_BACK] & 1); if (x || y) { const float k = x && y ? .70710678f : 1.f; stf(px, x * k); stf(py, y * k); }
+    const int x = (int)(j->st[A_RIGHT] & 1) - (int)(j->st[A_LEFT] & 1), y = (int)(j->st[A_FORWARD] & 1) - (int)(j->st[A_BACK] & 1); if (x || y) { const float k = x && y ? .70710678f : 1.f; stf(px, x * k); stf(py, y * k); } else if (pad_life_shown()) { stf(px, 0); stf(py, 0); }
     // The ice saw is only steered, with this stick: the mouse does it as well. It pushes a stick of its own to the side, which goes back to the middle when the hand rests.
     if (steering && has_keys(at)) { static float stick; static u64 at_ms; const u64 t = now_ms(); if (t != at_ms) { const float dt = std::min((t - at_ms) / 1000.f, .1f); at_ms = t; stick = std::min(std::max(stick * std::exp(-dt * 4) + j->dx * .0006f * vehicle_speed, -1.f), 1.f); } if (!x && std::fabs(stick) > .02f) stf(px, std::min(std::max(ldf(px) + stick, -1.f), 1.f)); }
 }
@@ -363,7 +365,7 @@ static bool locks_on(u32 weapon) { // +23C and +248 its two ejectors, with their
     const u32 part = ld32(P(weapon + 0x174)), f = mapped(part) ? ld32(P(part + 0x34)) : 0; if (!mapped(f) || ld32(P(f)) != 0x6CF580) return false; // knives, grenades and tools have no ejectors; guns and the jetpack do
     for (u32 at : { 0x23Cu, 0x248u }) { const u32 e = ld32(P(weapon + at)), d = mapped(e) ? ld32(P(e + 8)) : 0; if (mapped(d) && (P(d + 0x90)[0] || ldf(d + 0x94) > 0 || P(d + 0x181)[0])) return true; } return false;
 }
-static bool aim_free(PPUContext& ctx, u8* base, u32 who) { static const bool keep = getenv("KZ_AIM_ASSIST") != nullptr; /* tests: as on the console */ return !aim_assist && !keep && keys_play(ctx, base, who); }
+static bool aim_free(PPUContext& ctx, u8* base, u32 who) { static const bool keep = getenv("KZ_AIM_ASSIST") != nullptr; /* tests: as on the console */ return !aim_assist && (!keep || net_online()) && keys_play(ctx, base, who); }
 // tests, KZ_AIM_LOG=1: once a second how often each place in the code searched and found a target, and how far the soldier's shots go beside his view
 static void aim_log(u32 from, bool found, float beside, u32 self) {
     static const bool on = getenv("KZ_AIM_LOG") != nullptr; if (!on) return; static std::mutex m; std::lock_guard g(m); struct N { u32 asked = 0, found = 0; float most = 0; }; static std::map<u32, N> n; static u64 next; N& x = n[from]; x.asked++; x.found += found; x.most = std::max(x.most, beside);
