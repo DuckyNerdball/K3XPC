@@ -9,6 +9,6 @@ llvm-objcopy --strip-debug $K/K3XPC; cp build/linux/sdl3/out/libSDL3.so.0 $K/lib
 cp runtime/include/kz/*.h $K/sdk/include/kz/; cp runtime/game/game_module.cpp runtime/game/k2xpc_game.def build/linux/gen/exports.cpp linux/game/prefix.h linux/game/spu_after.h linux/game/setjmp.h $K/sdk/game/; cp runtime/game/shaders/pipelines.k3x runtime/game/shaders/pipelines_dlc.k3x $K/sdk/shaders/
 cp tools/pgo/game_linux_k3.profdata $K/sdk/; cp build/linux/ppurecomp $K/tools/; llvm-objcopy --strip-debug $K/tools/ppurecomp; cp tools/ppurecomp/hooks.txt $K/tools/
 C=build/linux/clang-full; mkdir -p $K/toolchain/llvm/{bin,lib,libexec}; cp $C/bin/{clang,clang-19,ld.lld,lld} $K/toolchain/llvm/bin/; cp -r $C/lib/clang $K/toolchain/llvm/lib/; cp $C/libexec/*.so* $K/toolchain/llvm/libexec/; rm -f $K/toolchain/llvm/libexec/lib{lldb,form,panel}.so*; cp -r $C/distro-info/licenses $K/licenses/clang
-cp build/linux/ffmpeg/libffh264.so $K/lib/; cp linux/package/licenses/*.txt $K/licenses/; cp linux/package/THIRD_PARTY.txt $K/
+cp build/linux/ffmpeg/libffh264.so $K/lib/; cp linux/package/licenses/*.txt $K/licenses/; cp online/LICENSE.txt $K/licenses/K2XPC-MP.txt; cp linux/package/THIRD_PARTY.txt $K/
 cp linux/package/AppRun linux/package/k3xpc.desktop $O/; python linux/tools/icon.py runtime/res/k3xpc_1024.png $O/k3xpc.png 256; cp $O/k3xpc.png $O/.DirIcon
 du -sm $K $K/* | sort -n
