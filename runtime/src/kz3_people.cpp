@@ -46,6 +46,7 @@ static void heard(const std::string& answer, u32 turn) { // lock is not held
         std::istringstream w(line); std::string kind, a, b, c, d, e; w >> kind >> a >> b >> c >> d >> e;
         if (kind == "player" && a.size() <= 16) now.push_back({ a, true, unhex(b) }); else if (kind == "away" && a.size() <= 16) now.push_back({ a }); else if (kind == "invited" && b.size() <= 16) came.push_back({ b, unhex(c), unhex(d), unhex(e), GetTickCount64() });
     }
+    std::stable_partition(now.begin(), now.end(), [](const Person& p) { return p.on; }); if (now.size() > 100) now.resize(100); // the console's own limit for friends; those who are on come first
     std::lock_guard g(lock); if (turn != server.turn) return; if (now != people) { const size_t on = std::count_if(now.begin(), now.end(), [](auto& x) { return x.on; }); kz_log("people: %zu players on this server, %zu of them on now", now.size(), on); people = std::move(now); if (std::none_of(events.begin(), events.end(), [](auto& e) { return e.kind == EV_PRESENCE; })) events.push_back({ EV_PRESENCE, "" }); }
     for (auto& i : came) { kz_log("people: %s sends an invitation (%zu bytes)", i.from.c_str(), i.data.size()); std::erase_if(inbox, [&](auto& x) { return x.from == i.from; }); trophy_say({ -1, 'I', i.from, i.title, {} }); inbox.push_back(std::move(i)); }
 }

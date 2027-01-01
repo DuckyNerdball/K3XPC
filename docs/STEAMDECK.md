@@ -13,7 +13,7 @@ builds the game code from the player's own copy, once. Made on 30 December 2026 
 Everything K3XPC writes is in `~/K3XPC`: `game` (the built code), `userdata` (saves, settings, shader cache, `k3xpc.log`), `k3xpc.cfg`, `deck.cfg`. `--play` as launch option skips the setup screen when everything is ready. The setup screen, STEADY GRAPHICS
 CLOCK, ADD TO STEAM and updates work as in K2XPC; updates look for a file named exactly `K3XPC-x86_64.AppImage` in the newest release.
 
-The game names the Deck's own buttons (A B X Y, L1 R1 L2 R2 L3 R3, VIEW, MENU) when they are what is used, and those of any other controller as on Windows. There is no gyro aiming.
+The game names the Deck's own buttons (A B X Y, L1 R1 L2 R2 L3 R3, VIEW, MENU) when they are what is used, and those of any other controller as on Windows. Gyro aiming with the Deck itself: CONTROLLER page, OFF at first (INPUT_KZ3.md).
 
 Deck OLED (never tried, nobody here has one): its screen runs at 90 Hz and FRAME RATE follows the screen on a first start, but 90 fps are out of reach at 15 W. Set the frame limit in Steam's quick menu (the "..." button, Performance) to 60; Steam then runs the screen at a rate that fits.
 
@@ -98,7 +98,7 @@ the jump tables too, and that check caught it.
 
 At 60 fps on the usual way round the plaza, before and after these changes (two rounds each, by turns): 85 to 87 ms of processor time a frame before, 77 to 78 after; 1 % low 43.9 before, 48.6 to 51.1 after.
 
-**The light probes** (`linux/src/probe_search.cpp`, `linux/game/spu_after.h`). The job Gfx.LightProbes (wws15) looks for the four nearest probes of every object in a tree of up to 190 KB. Two things made that dear, most of all in Icy Incursion (22 ms
+**The light probes** (`runtime/src/probe_search.cpp`, `linux/game/spu_after.h`). The job Gfx.LightProbes (wws15) looks for the four nearest probes of every object in a tree of up to 190 KB. Two things made that dear, most of all in Icy Incursion (22 ms
 of processor time a frame in its first section):
 
 - Its float arithmetic always fell into the slow exact form (`ext_fma`): the fourth lane of its vectors is unused and holds a mark that is no number, and the test for the fast form looks at all four lanes. The search is written by hand now, with the same steps

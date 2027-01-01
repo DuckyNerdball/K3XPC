@@ -21,7 +21,7 @@ def cc(src, x='', to=None):
     if x: p('  x =', x)
     return ob
 rt = [f for f in sorted(glob.glob('runtime/src/*.cpp') + glob.glob('runtime/src/gpu/*.cpp')) if f.replace('\\', '/')[len('runtime/src/'):-4] not in W]
-OB = {f.replace('\\', '/'): cc(f, '-Ibuild/linux/ffmpeg-src -Ilinux/ffmpeg' if 'h264' in f else '') for f in rt + [g for g in sorted(glob.glob('linux/src/*.cpp')) if not g.endswith(('steam_hid.cpp', 'tool_threads.cpp', 'wincrypt.cpp'))]}
+OB = {f.replace('\\', '/'): cc(f, '-Ibuild/linux/ffmpeg-src -Ilinux/ffmpeg' if 'h264' in f else '') for f in rt + [g for g in sorted(glob.glob('linux/src/*.cpp')) if not g.endswith(('tool_threads.cpp', 'wincrypt.cpp'))]}
 L = SR + '/usr/lib/x86_64-linux-gnu'
 # Mbed TLS (linux/mbedtls says which parts), for linux/src/wincrypt.cpp
 M = 'build/linux/mbedtls-src'; T = M + '/tf-psa-crypto'; MD = f'-Ilinux/mbedtls -DMBEDTLS_CONFIG_FILE=<k2tls_config.h> -DTF_PSA_CRYPTO_CONFIG_FILE=<k2tls_crypto.h> -isystem {M}/include -isystem {T}/include -isystem {T}/drivers/builtin/include'

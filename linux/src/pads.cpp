@@ -1,6 +1,7 @@
 // Controllers on Linux, through SDL: it knows the PlayStation ones over USB and Bluetooth (with their motion sensors), Xbox and other pads, and the virtual pad that Steam makes of the Deck's own controls.
 // This is what ds4.cpp and ps3pad.cpp do on Windows (PlayStation controllers), and what XInput does there (all others).
 #include "pads.h"
+#include "../../runtime/src/gyro.h"
 #include <windows.h>
 #include "sdl_start.h"
 #include "../../runtime/src/pad.h"
@@ -18,7 +19,7 @@ static std::mutex start_lock; bool sdl_start(SDL_InitFlags what) {
 static uint16_t ps3_axis(float v) { return (uint16_t)std::clamp((int)std::lround(512.0f + v), 0, 1023); }
 void pad_tilt(PadState& s, float t) { const float a = std::clamp(t, -1.0f, 1.0f) * 1.5707963f; s.sx = ps3_axis(113.0f * std::sin(a)); s.sy = ps3_axis(-113.0f * std::cos(a)); }
 
-struct Pad { SDL_JoystickID id; SDL_Gamepad* g; const char* kind; PadState st; uint8_t small = 0, large = 0; bool changed = false; uint64_t sent = 0; bool deck = false, senses = false; PadTriggerGate triggers{}; }; // deck: a Steam Deck's own controls or a Steam Controller of 2026
+struct Pad { SDL_JoystickID id; SDL_Gamepad* g; const char* kind; PadState st; uint8_t small = 0, large = 0; bool changed = false; uint64_t sent = 0; bool deck = false, senses = false; GyroSense* turned = nullptr; PadTriggerGate triggers{}; }; // deck: a Steam Deck's own controls or a Steam Controller of 2026
 static std::mutex lock; static std::vector<Pad> pads;
 static const char* kind_of(SDL_Gamepad* g) { switch (SDL_GetGamepadType(g)) { case SDL_GAMEPAD_TYPE_PS3: return "PS3"; case SDL_GAMEPAD_TYPE_PS4: return "PS4"; case SDL_GAMEPAD_TYPE_PS5: return "PS5"; default: return nullptr; } }
 static void read(Pad& p) {
@@ -35,7 +36,7 @@ static void scan() { // they may come and go
     int n = 0; SDL_JoystickID* ids = SDL_GetGamepads(&n); std::lock_guard l(lock);
     for (size_t i = 0; i < pads.size();) { if (SDL_GamepadConnected(pads[i].g)) { i++; continue; } kz_log("controller gone: %s", SDL_GetGamepadName(pads[i].g)); SDL_CloseGamepad(pads[i].g); pads.erase(pads.begin() + i); }
     for (int i = 0; ids && i < n; i++) if (std::none_of(pads.begin(), pads.end(), [&](const Pad& p) { return p.id == ids[i]; })) if (SDL_Gamepad* g = SDL_OpenGamepad(ids[i])) {
-        SDL_SetGamepadSensorEnabled(g, SDL_SENSOR_ACCEL, true); SDL_SetGamepadSensorEnabled(g, SDL_SENSOR_GYRO, true); pads.push_back({ ids[i], g, kind_of(g) }); Pad& p = pads.back(); const int made = SDL_GetGamepadVendor(g) == 0x28DE ? SDL_GetGamepadProduct(g) : 0; p.deck = made == 0x1205 || (made >= 0x1302 && made <= 0x1305); p.senses = SDL_GamepadHasSensor(g, SDL_SENSOR_ACCEL) && SDL_GamepadHasSensor(g, SDL_SENSOR_GYRO); const char* name = SDL_GetGamepadName(g); kz_log("controller: %s (%s, %04X:%04X)%s", name ? name : "?", pads.back().kind ? pads.back().kind : "Xbox layout", SDL_GetGamepadVendor(g), SDL_GetGamepadProduct(g), SDL_GamepadHasSensor(g, SDL_SENSOR_ACCEL) ? ", with motion sensors" : ""); }
+        SDL_SetGamepadSensorEnabled(g, SDL_SENSOR_ACCEL, true); SDL_SetGamepadSensorEnabled(g, SDL_SENSOR_GYRO, true); pads.push_back({ ids[i], g, kind_of(g) }); Pad& p = pads.back(); const int made = SDL_GetGamepadVendor(g) == 0x28DE ? SDL_GetGamepadProduct(g) : 0; p.deck = made == 0x1205 || (made >= 0x1302 && made <= 0x1305); p.senses = SDL_GamepadHasSensor(g, SDL_SENSOR_ACCEL) && SDL_GamepadHasSensor(g, SDL_SENSOR_GYRO); if (p.senses) p.turned = gyro_new(); const char* name = SDL_GetGamepadName(g); kz_log("controller: %s (%s, %04X:%04X)%s", name ? name : "?", pads.back().kind ? pads.back().kind : "Xbox layout", SDL_GetGamepadVendor(g), SDL_GetGamepadProduct(g), SDL_GamepadHasSensor(g, SDL_SENSOR_ACCEL) ? ", with motion sensors" : ""); }
     SDL_free(ids);
 }
 static void rumble(Pad& p, uint64_t now) { // SDL's runs out by itself; one that goes on is asked for again
