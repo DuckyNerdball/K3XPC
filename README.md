@@ -171,7 +171,7 @@ Windows may say it doesn't know K3XPC ("Windows protected your PC"). It is a new
 
 ## Limits
 
-- **No online multiplayer.** BOTZONE works offline.
+- **No server for online play.** MULTIPLAYER works with a server that somebody runs ([Online play](docs/ONLINE.md)), and it's off by default. BOTZONE works offline.
 - **On Linux**: no .iso files (copy the files out of them first) and no gyro aiming. Only an LCD Steam Deck has been tested, not the OLED model or other Linux PCs.
 - **PS3 controllers and PlayStation Move** are not supported.
 - **Tested on four machines**: a PC with NVIDIA, one with AMD, a ROG Ally and a Steam Deck. Intel graphics have not been tried.

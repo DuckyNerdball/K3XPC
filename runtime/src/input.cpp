@@ -5,6 +5,7 @@
 #include "port_settings.h"
 #include "kbm.h"
 #include "kbm_state.h"
+#include "net.h"
 #include "pad.h"
 #include "pad_map.h"
 #include "sysutil.h"
@@ -207,9 +208,23 @@ HLE(cellPadPeriphGetInfo) { // the same, then peripheral class type[7] and profi
     if (!pad_on) RET(PAD_UNINIT); const u32 o = A32(0); memset(P(o + 124), 0, 56); cellPadGetInfo2(ctx, base);
 }
 HLE(cellPadSetPortSetting) { if (!pad_on) RET(PAD_UNINIT); if (A32(0) > 6) RET(PAD_PARAM); pad_setting[A32(0)] = A32(1); RET(OK); }
+#if KZ_GAME == 3
+// Online the game removes a player whose controller is still for 200 seconds ("due to inactivity"), and keyboard and mouse do not pass through a controller: whoever plays with them was out after three minutes. So while they
+// are in use the left stick is seen pushed for a moment now and then. Nobody walks by it: walking keys replace the stick, and without them kz3_input.cpp takes it away again (4DD428).
+static std::atomic<u64> life_at{ 0 };
+bool pad_life_shown() { const u64 a = life_at; return a && GetTickCount64() - a < 300; }
+static void show_life(PadState& p) {
+    if (!net_online() || !kbm_active() || kbm_idle() > 10000 || !kz3_in_game() || kz3_split()) return; const u64 t = GetTickCount64(); u64 a = life_at; if (!a || t - a > 10000) life_at = a = t; if (t - a < 130) p.ly = 0;
+}
+#endif
+bool osk_shown(); // sysutil.cpp
 HLE(cellPadGetData) { // (port, {s32 length, u16 button[64]}*)
     if (!pad_on) RET(PAD_UNINIT); u32 port = A32(0), o = A32(1); if (port > 6 || !o) RET(PAD_PARAM);
     PadState s; if (!port_read((int)port, s)) { st32(P(o), 0); RET(PAD_NODEV); }
+    if (osk_shown()) s = {};
+#if KZ_GAME == 3
+    if (!port) show_life(s);
+#endif
     u16 b[24] = { 0, 0, s.d1, s.d2, s.rx, s.ry, s.lx, s.ly }; auto full = [](int v) { return (u16)(v ? 255 : 0); };
     b[8] = full(s.d1 & 0x20); b[9] = full(s.d1 & 0x80); b[10] = full(s.d1 & 0x10); b[11] = full(s.d1 & 0x40);                  // right, left, up, down
     b[12] = full(s.d2 & 0x10); b[13] = full(s.d2 & 0x20); b[14] = full(s.d2 & 0x40); b[15] = full(s.d2 & 0x80);                // triangle, circle, cross, square

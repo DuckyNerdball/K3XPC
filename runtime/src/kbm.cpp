@@ -3,6 +3,7 @@
 #include "gcm.h"
 #include "hands.h"
 #include "hle.h"
+#include "net.h"
 #include "pad.h"
 #include "port_settings.h"
 #include "trophy.h"
@@ -90,7 +91,7 @@ static void mouse_event(int dx, int dy) { if (!dx && !dy) return; if (static con
     if (kbm_time >= pad_time) kbm_time = t_now; else { static u64 began; static int far_; if (t_now - began > 300) { began = t_now; far_ = 0; } if ((far_ += abs(dx) + abs(dy)) > 40) kbm_time = t_now; } // while a controller is in use, a table that shakes is not a hand on the mouse
     if (!view) return; // the hand is on a menu's pointer: the view must not make up for it afterwards (issue 43). No tick runs while the game is paused, so the first one after it got all of it at once
     static Turning t; const auto [round, straight] = t.add(dx, dy, t_now); circled += (s64)std::lround(round * 1000); sided += (s64)straight; }
-bool kbm_active() { return kbm_time >= pad_time; }
+bool kbm_active() { return kbm_time >= pad_time; } unsigned long long kbm_idle() { return now_ms() - kbm_time; }
 void kbm_pad_used() { pad_time = now_ms(); }
 
 // Real-time cut scenes: kz3_cutscene.cpp knows when one plays.
@@ -135,10 +136,11 @@ static void controls_load() {
     if (!bound[A_PAUSE]) bound[A_PAUSE] = kbm_actions[A_PAUSE].key;
 }
 const char* kbm_row_label(int r) { return r == ROW_INVERT ? "INVERT MOUSE" : r == ROW_ASSIST ? "AIM ASSIST" : r == ROW_AIM ? "AIM" : r == ROW_SPRINT ? "SPRINT" : r == ROW_CROUCH ? "CROUCH" : r == ROW_RESET ? "SET TO DEFAULT" : kbm_actions[r - ROW_ACTIONS].label; }
-std::string kbm_row_value(int r) { if (r == ROW_INVERT) return tr(invert_y ? "ON" : "OFF"); if (r == ROW_ASSIST) return tr(aim_assist ? "ON" : "OFF"); if (r == ROW_AIM) return tr(toggle_aim ? "TOGGLE" : "HOLD"); if (r == ROW_SPRINT) return tr(toggle_sprint ? "TOGGLE" : "HOLD"); if (r == ROW_CROUCH) return tr(toggle_crouch ? "TOGGLE" : "HOLD"); if (r == ROW_RESET) return " "; return waiting == r ? std::string(tr("PRESS A KEY")) : kbm_key_name(bound[r - ROW_ACTIONS]); }
-int kbm_row_on(int r) { const bool on[ROW_ACTIONS] = { invert_y, aim_assist, toggle_aim, toggle_sprint, toggle_crouch }; return r >= 0 && r < ROW_ACTIONS && on[r]; }
+bool aim_assist_now() { return aim_assist && !net_online(); }
+std::string kbm_row_value(int r) { if (r == ROW_INVERT) return tr(invert_y ? "ON" : "OFF"); if (r == ROW_ASSIST) return tr(aim_assist_now() ? "ON" : "OFF"); if (r == ROW_AIM) return tr(toggle_aim ? "TOGGLE" : "HOLD"); if (r == ROW_SPRINT) return tr(toggle_sprint ? "TOGGLE" : "HOLD"); if (r == ROW_CROUCH) return tr(toggle_crouch ? "TOGGLE" : "HOLD"); if (r == ROW_RESET) return " "; return waiting == r ? std::string(tr("PRESS A KEY")) : kbm_key_name(bound[r - ROW_ACTIONS]); }
+int kbm_row_on(int r) { const bool on[ROW_ACTIONS] = { invert_y, aim_assist_now(), toggle_aim, toggle_sprint, toggle_crouch }; return r >= 0 && r < ROW_ACTIONS && on[r]; }
 void kbm_row_press(int r) {
-    if (r < 0 || r >= ROW_COUNT) return; if (r == ROW_INVERT) invert_y = !invert_y; else if (r == ROW_ASSIST) aim_assist = !aim_assist; else if (r == ROW_AIM) toggle_aim = !toggle_aim; else if (r == ROW_SPRINT) toggle_sprint = !toggle_sprint; else if (r == ROW_CROUCH) toggle_crouch = !toggle_crouch; else if (r == ROW_RESET) controls_default(); else { waiting = r; rows_changed = true; return; } rows_changed = true; controls_save();
+    if (r < 0 || r >= ROW_COUNT) return; if (r == ROW_INVERT) invert_y = !invert_y; else if (r == ROW_ASSIST) { if (net_online()) return; aim_assist = !aim_assist; } else if (r == ROW_AIM) toggle_aim = !toggle_aim; else if (r == ROW_SPRINT) toggle_sprint = !toggle_sprint; else if (r == ROW_CROUCH) toggle_crouch = !toggle_crouch; else if (r == ROW_RESET) { const bool kept = net_online() && aim_assist; controls_default(); if (kept) aim_assist = true; /* it is off here anyway, and was chosen for the campaign, Co-op and BOTZONE */ } else { waiting = r; rows_changed = true; return; } rows_changed = true; controls_save();
 }
 static void key_chosen(int k) { // Esc keeps what it was, Delete leaves the action without a key. A key does one thing on foot, one in vehicles and one with the jetpack, so another action there loses it.
     const int a = waiting.exchange(-1) - ROW_ACTIONS; rows_changed = true; if (a < 0 || (k == 0x01 && a != A_PAUSE) || k == 0x43 || k == 0x57 || k == 0x15B || k == 0x15C) return; // F9, F11 and the Windows keys are taken
