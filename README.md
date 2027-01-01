@@ -127,7 +127,7 @@ K3XPC does not decrypt or install anything. These third-party tools can, from yo
 | | Windows | Steam Deck and Linux |
 |---|---|---|
 | Extract the update package (.pkg) | [PyKG](https://github.com/AphelionWasTaken/PyKG) | [PyKG for Linux](https://github.com/AphelionWasTaken/PyKG/releases/download/v0.1.5/PyKG_Linux.zip) |
-| Decrypt the files | [PS3 Binary Decrypter v3](https://www.mediafire.com/file/5nikimokdx3coqb/PS3_Binary_Decrypterv3.rar/file) | [PS3 Decrypter for SteamOS v2](https://www.mediafire.com/file/47wudyvpmmlk4ej/PS3Decrypter-SteamOSv2.zip/file) |
+| Decrypt the files | [PS3 Binary Decrypter v4](https://www.mediafire.com/file/cf695lwp9lh2elr/PS3_Binary_Decrypter_v4.rar/file) | [PS3 Binary Decrypter v4 for SteamOS](https://www.mediafire.com/file/b7gg8lemhnouiba/PS3_Binary_Decrypter_v4SteamOS.rar/file) |
 
 You can also prepare the files on a Windows PC and copy them to the Deck.
 
