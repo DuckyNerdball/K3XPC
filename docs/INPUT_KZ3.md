@@ -54,6 +54,12 @@ files share. kz3_input.cpp: play. kz3_cursor.cpp: the pointer in menus. kz3_prom
   read them behind the end of the view, where that object lies only by luck: in 8 of 18 pauses the pointer was dead. Clicks made in play do not count when a menu opens (`kz3_last_play`). `tools/kz3/pointer_check.py`. The entry under it gets the focus by the function behind the pages' SetFocus
   (10ED9C), a click is X, on a row of values its left half goes back and its right half forward, the wheel is up and down, the right button is back, and the legend at the bottom can be clicked. Greyed entries and
   those half out of their list are passed over.
+- **Tabs and panels in menus** (issue 79, 1 January 2027): UNLOCKS, the leaderboards and the invitations have a bar of tabs (tabbox F26088; its words F26138, its parts tabpane F260E0, one shown: +174). The engine
+  goes from part to part with L2 and R2 (11E1A0) and no key gave those; a word of the bar took the focus from the pointer, and then no part is shown: an empty page. Now Q and E are L2 and R2 in menus (L1 and R1
+  as well, which no page uses), a click on a word gives its part the focus as the engine does it, a click on the pictures at the bar's ends is L2 or R2, and pointing at a word does nothing.
+  Panels with something to do on getting the focus (onfocus, the last of a panel's eleven actions) are entries for the pointer: the icons on UNLOCKS and MEDALS could not be pointed at before.
+  The two pictures are cut out of the same button sheet as the HUD's grenade tab, but the menu has its own copy of it: `kz3_tab_sheet` names it, and the small L2/R2 say Q and E, LT and RT, or L2 and R2 there.
+  Test offline: `build/caps3.sh`, or `menus.sh RUN ".." KZ_GUM_TEST=` a copy of UNLOCKS.GUM (it opens from MOUSE AND KEYBOARD with the game's own unlock data).
 - **Wheel and pointer in a scrolled list** (23 December 2026): two things pulled at the list. (1) After a notch of the wheel, any shake of the mouse gave the focus back to the row under the pointer; now the pointer keeps out until it has
   moved 14 units and 200 ms have passed. A click always counts. (2) The engine (0x13A468) works out the scrolling from the focused row alone, "far enough from the top for it to fit", so pointing at any row of a scrolled list slid the list away.
   Once the mouse has chosen in a list, by pointing or by the wheel, the list moves only as far as the focused row needs, for the keys too. A list only used with keys or a controller scrolls as on the PS3.
@@ -367,7 +373,7 @@ candidates +0x48 0x619A28, +0x5C 0x6196F8).
 
 ## Vibration (22 Dec 2026)
 - The engine's motors: AEAD80(pad, small, large), called from EDB.. once a frame while something shakes, sent by 73D.. through cellPadSetActDirect if the controller says it can (capability 10, cellPadPeriphGetInfo). 7C7D30 stops them at a pause.
-  A rifle shot: small on, large 255 falling to 0 in seven frames; a grenade's throw: large 73 falling. VIBRATION OFF sends zeros and tells the game it worked.
+  A rifle shot: small on, large 255 falling to 0 in seven frames; a grenade's throw: large 73 falling. VIBRATION scales both (docs/PC_SETTINGS.md); OFF sends zeros and tells the game it worked.
 - Log: `KZ_PAD_LOG=1`. With `KZ_PAD_REAL=1` the scripted pad words do nothing: fire with the mouse (`mouse1`).
 
 ## Gyro aiming, INVERT MOUSE X, swapped mouse buttons (1 January 2027)

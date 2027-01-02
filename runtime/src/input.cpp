@@ -75,7 +75,7 @@ static bool xinput_read(int user, PadState& p, int threshold) {
     return true;
 }
 bool steam_hid_live(); bool xinput_there() { return xinput_at(0) >= 0; } // steam_hid.cpp
-static bool xinput_shake(int u, u8 small_, u8 large) { XINPUT_VIBRATION v{ (WORD)(large * 257), (WORD)(small_ ? 65535 : 0) }; return XInputSetState(u, &v) == ERROR_SUCCESS; }
+static bool xinput_shake(int u, u8 small_, u8 large) { XINPUT_VIBRATION v{ (WORD)(large * 257), (WORD)(small_ * 257) }; return XInputSetState(u, &v) == ERROR_SUCCESS; }
 #else
 static bool xinput_shake(int i, u8 small_, u8 large) { if (i >= xpad_count()) return false; xpad_rumble(i, small_, large); return true; }
 static int xinput_at(int n) { return n >= 0 && n < xpad_count() ? n : -1; } static bool xinput_read(int i, PadState& p, int threshold) { return xpad_get(i, p, threshold); }
@@ -237,15 +237,14 @@ HLE(cellPadGetData) { // (port, {s32 length, u16 button[64]}*)
     b[20] = s.sx; b[21] = s.sy; b[22] = s.sz; b[23] = s.sg;
     st32(P(o), 24); for (int i = 0; i < 24; i++) st16(P(o + 4 + i * 2), b[i]); RET(OK);
 }
-// VIBRATION OFF (PC SETTINGS > CONTROLLER): the motors stay still; the game is told it worked.
+// VIBRATION (PC SETTINGS > CONTROLLER): both motors get that share of what the game asks for; the game only switches the small one on and off, the controllers take a strength for it. OFF: the motors stay still; the game is told it worked.
 void pad_rumble_stop() { for (int i = 0; i < 4; i++) { ds4_rumble(i, 0, 0); xinput_shake(i, 0, 0); } }
 HLE(cellPadSetActDirect) { // (port, {u8 small motor on/off, u8 large motor 0..255}*)
-    if (!pad_on) RET(PAD_UNINIT); u32 port = A32(0); if (port > 6) RET(PAD_PARAM); u8* p = P(A(1)); int n = dualshocks(); u8 off[2] = { 0, 0 };
-    if (static const bool log = getenv("KZ_PAD_LOG"); log) { static std::atomic<u32> last{ 0 }; const u32 now = port << 16 | p[0] << 8 | p[1]; if (last.exchange(now) != now) kz_log("controller %u: the game sets the small motor to %u, the large one to %u%s", port, p[0], p[1], port_settings().vibration ? "" : " (VIBRATION is off: not passed on)"); }
-    if (!port_settings().vibration) p = off;
-    { const int i = port < 2 ? pad_of((int)port) : (int)port; if (i < 0) RET(OK); port = (u32)i; } if ((int)port < n) { ds4_rumble((int)port, p[0], p[1]); RET(OK); }
+    if (!pad_on) RET(PAD_UNINIT); u32 port = A32(0); if (port > 6) RET(PAD_PARAM); u8* p = P(A(1)); int n = dualshocks(); const int part = vibration_percent(); const u8 m[2] = { (u8)(p[0] ? 255 * part / 100 : 0), (u8)((p[1] * part + 99) / 100) }; // what was asked for at all stays more than nothing
+    if (static const bool log = getenv("KZ_PAD_LOG"); log) { static std::atomic<u32> last{ 0 }; const u32 now = port << 16 | p[0] << 8 | p[1]; if (last.exchange(now) != now) kz_log("controller %u: the game sets the small motor to %u, the large one to %u; sent %u and %u", port, p[0], p[1], m[0], m[1]); }
+    { const int i = port < 2 ? pad_of((int)port) : (int)port; if (i < 0) RET(OK); port = (u32)i; } if ((int)port < n) { ds4_rumble((int)port, m[0], m[1]); RET(OK); }
     int u = xinput_at((int)port - n); if (u < 0) RET(PAD_NODEV);
-    RET(xinput_shake(u, p[0], p[1]) ? OK : PAD_NODEV);
+    RET(xinput_shake(u, m[0], m[1]) ? OK : PAD_NODEV);
 }
 HLE(cellKbInit) { RET(OK); }
 HLE(cellKbEnd) { RET(OK); }

@@ -22,7 +22,7 @@
 namespace rsx {
 static constexpr int W = 1024, H = 512, H2 = ICON_ROWS, S = 4, CAP = 28, X0 = 4, Y0 = H + 8, X1 = 1020, Y1 = H2 - 4; // the game's sheet, and below it the rows for the caps: Killzone 3's own has no empty part
 struct Px { u8 b, g, r, a; };
-static std::mutex lock; static std::vector<KeyCap> wanted; static u32 sheet, generation, drawn; static bool building; static std::vector<Px> canvas; static std::atomic<bool> shown; static std::atomic<u32> ready;
+static std::mutex lock; static std::vector<KeyCap> wanted; static u32 sheet, drawn; static std::atomic<u32> generation; static bool building; static std::vector<Px> canvas; static std::atomic<bool> shown; static std::atomic<u32> ready;
 
 // ---- drawing
 #ifndef _WIN32
@@ -54,7 +54,7 @@ static void draw_pad(const KeyCap& k, Px* out, int pitch) { // our own controlle
             case 4: d = std::min(std::hypot((u - scx) * .93f, v - scy) - R, box(u, v, cx, scy + R + 1, 4.6f, 3.5f, 1.5f)); break;
             default: d = std::hypot(u - scx, v - scy) - R; }
         const bool square = k.pad == 2 || k.pad == 3; float shape = in(d), white = 0, arrow = 0, light = .035f + (square ? sheen((u - cx) / std::max(cy, cx * .7f), (v - 2) / (cy * 1.15f)) : sheen((u - scx) / R, (v - scy + R * .75f) / (R * 1.1f))) * in(d + 1.5f, 1.5f);
-        if (square) light = std::max(light, in(std::fabs(d + .8f) - .3f) * .30f); if (stick && k.h > 32) { const float t = v - (scy - R - 5); if (t > 0 && t < 7 && std::fabs(u - cx) < (7 - t) * .75f) { arrow = 1; } } // the edge; the arrow that says "press it"
+        if (square) light = std::max(light, k.rim ? in(std::fabs(d + 1.1f) - .6f) * .8f : in(std::fabs(d + .8f) - .3f) * .30f); if (stick && k.h > 32) { const float t = v - (scy - R - 5); if (t > 0 && t < 7 && std::fabs(u - cx) < (7 - t) * .75f) { arrow = 1; } } // the edge; the arrow that says "press it"
         const int tx = x - (int)(scx * S) + cols / 2, ty = y - (int)(scy * S) + rows / 2; if (tx >= 0 && ty >= 0 && tx < cols && ty < rows) white = ink[(size_t)ty * cols + tx] / 255.f;
         if (k.pad >= 10) { // triangle, circle, cross, square; the d-pad with one arm lit: up, right, down, left
             const float a = u - cx, b = v - cy; if (k.pad == 10) white = in(std::fabs(std::max(b - 3.4f, std::fabs(a) * .866f - b * .5f - 3.4f)) - .8f); if (k.pad == 11) white = in(std::fabs(std::hypot(a, b) - 5.6f) - .85f);
@@ -77,7 +77,7 @@ static void draw(const KeyCap& k, Px* out, int pitch) { // out: the cap's place 
     for (int y = 0; y < k.h * S; y++) for (int x = 0; x < k.w * S; x++) {
         float u = (x + .5f) / S, v = (y + .5f) / S, cx = k.w / 2.f, cy = k.h / 2.f, shape, light = 0, white = 0;
         if (!k.mouse) { // black, small corners, a thin grey edge and a soft light at the top, like the game's own L1 and R1
-            const float d = box(u, v, cx, cy, cx - 1, cy - 1.5f, 3.2f); shape = in(d); light = std::max(.035f + sheen((u - cx) / std::max(cy, cx * .62f), (v - 2) / (cy * 1.15f)) * in(d + 2, 1.5f), in(std::fabs(d + .9f) - .35f) * .30f);
+            const float d = box(u, v, cx, cy, cx - 1, cy - 1.5f, 3.2f); shape = in(d); light = std::max(.035f + sheen((u - cx) / std::max(cy, cx * .62f), (v - 2) / (cy * 1.15f)) * in(d + 2, 1.5f), k.rim ? in(std::fabs(d + 1.1f) - .6f) * .8f : in(std::fabs(d + .9f) - .35f) * .30f);
             int tx = x - (k.w * S - cols) / 2, ty = y - (k.h * S - rows) / 2; if (tx >= 0 && ty >= 0 && tx < cols && ty < rows) white = ink[(size_t)ty * cols + tx] / 255.f;
         } else { // a mouse seen from above
             float body = box(u, v, cx, cy, 9.5f, 12.5f, 9); shape = in(body - .4f); light = .05f; white = in(std::fabs(body + .9f) - .75f); bool top = v < cy - 1; float inner = in(body + 2.1f);
@@ -116,10 +116,11 @@ bool icon_caps(u32 ea, std::vector<KeyCap>& caps) {
     std::lock_guard g(lock); sheet = ea; wanted = caps; generation++; return true;
 }
 void icon_caps_show(bool on) { shown = on; }
-bool icon_sheet_changed() { static bool was; static u32 gen; bool on = shown; u32 r = ready; if (on == was && r == gen) return false; was = on; gen = r; return true; }
+bool icon_sheet_changed() { static bool was; static u32 gen, asked; const bool on = shown; const u32 r = ready, w = generation; if (on == was && r == gen && w == asked) return false; was = on; gen = r; asked = w; return true; } // asked: other caps are wanted. They are drawn when the sheet is looked up next, and a menu, which looked it up before, would not do it again
 Image* icon_sheet_image(const TexDesc& d) {
+    if (static const bool log = getenv("KZ_ICONS_LOG") != nullptr; log && d.w == W) { static std::vector<u32> told; if (std::find(told.begin(), told.end(), d.ea) == told.end()) told.push_back(d.ea), kz_log("icons: texture %08X %ux%u format %02X linear %d, the sheet is %08X, shown %d", d.ea, d.w, d.h, d.fmt, d.linear, sheet, (int)shown); }
     static Image* image; if (!shown || d.w != W || d.h != H || d.linear || (d.fmt & 0x9F) != 0x88) return nullptr; std::lock_guard g(lock); if (d.ea != sheet) return nullptr;
-    if (drawn != generation && !building) { drawn = generation; building = true; guest_read(d.ea, W * H); std::thread(build, std::vector<u8>(guest(d.ea), guest(d.ea) + W * H), wanted, generation).detach(); }
+    if (drawn != generation && !building) { drawn = generation.load(); building = true; guest_read(d.ea, W * H); std::thread(build, std::vector<u8>(guest(d.ea), guest(d.ea) + W * H), wanted, generation.load()).detach(); }
     if (!canvas.empty()) { // just finished
         texture_epoch++; if (image) { release_later([i = image] { image_destroy_now(i); }); image = nullptr; } const u32 n = (u32)(canvas.size() * 4); ring_room((u64)n + 64, 0); RingPtr r = ring_alloc(n, 16); memcpy(r.p, canvas.data(), n); canvas = {};
         image = image_create({ VK_FORMAT_B8G8R8A8_UNORM, W * S, H2 * S, 1, 1, 1, 1, false, true, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT }); VkBufferImageCopy c{}; c.bufferOffset = r.off; c.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }; c.imageExtent = { W * S, H2 * S, 1 }; pre_upload(image, &c, 1);

@@ -24,15 +24,18 @@ template <class... A> static u32 guest_at(PPUContext& ctx, u8* base, u32 code, d
 template <class... A> static u32 guest_virtual(PPUContext& ctx, u8* base, u32 object, u32 slot, double* f1, A... a) {
     if (!mem_ok(object)) return 0; const u32 t = ld32(P(object)); if (!mem_ok(t)) return 0; const u32 d = ld32(P(t + slot)); return mem_ok(d) ? guest_at(ctx, base, ld32(P(d)), f1, object, a...) : 0; }
 
-enum Kind { K_NONE, K_ENTRY, K_SELECT, K_SLIDER, K_BAR, K_DIALOG, K_SPAWN }; // an entry: accept is what it is for
-static Kind kind_of(u32 table) { switch (table) { case 0xF25F20: /* listitem */ case 0xF25C18: /* button */ case 0xF25E08: /* checkbox */ case 0xF25A30: /* dialogoption */ case 0xF26450: /* gridrow */ case 0xF26290: /* inputtext */ case 0xF26138: /* tab */ return K_ENTRY;
+enum Kind { K_NONE, K_ENTRY, K_SELECT, K_SLIDER, K_BAR, K_DIALOG, K_SPAWN, K_TAB }; // an entry: accept is what it is for
+static Kind kind_of(u32 table) { switch (table) { case 0xF25F20: /* listitem */ case 0xF25C18: /* button */ case 0xF25E08: /* checkbox */ case 0xF25A30: /* dialogoption */ case 0xF26450: /* gridrow */ case 0xF26290: /* inputtext */ return K_ENTRY;
+    case 0xF26138: return K_TAB; /* a word in the bar above a page's parts: see tabs() */
     case 0xF25FD0: return K_SELECT; case 0xF25E60: return K_SLIDER; case 0xF26340: return K_BAR; /* progressbar: only those of MOUSE AND KEYBOARD and GRAPHICS, by their width */ case 0xF259C0: return K_DIALOG; case 0xF80EC8: return K_SPAWN; /* spawnselect: SPAWNPOINT on the page before every life in a match */ default: return K_NONE; } }
+// A panel is an entry when the page does something as it gets the focus: the icons on UNLOCKS and MEDALS. Every panel has the same eleven actions, {class table, name, text, what it does (0: nothing)}; the first is onaccept, the last onfocus.
+static bool acts(u32 el, u32 which) { const u32 list = ld32(P(el + 0x118)); if (ld32(P(el)) != 0xF25B68 || ld32(P(el + 0x114)) != 11 || !mem_ok(list)) return false; const u32 a = ld32(P(list + which * 4)); return mem_ok(a) && ld32(P(a + 12)); }
 struct Node { u32 el, layout; Kind kind; int kids; float x0, y0, x1, y1; bool cut = false; u32 above = 0; int bar = -1; bool has(float x, float y) const { return x >= x0 && x < x1 && y >= y0 && y < y1; } };
 static std::atomic<unsigned long long> menu_seen; bool kz3_menu_visible() { return !kz3_in_game() && film_state != FILM_PLAYS && kbm_now() - menu_seen < 300; }
 
 // ---- buttons for the menu, one after the other, each down for a while and up for a while (kbm_menu_pad)
 static std::mutex push_lock; static std::vector<u16> pushes; static u64 push_at; // bits as in PadState: d1 << 8 | d2
-enum : u16 { PAD_CROSS = 0x40, PAD_CIRCLE = 0x20 };
+enum : u16 { PAD_CROSS = 0x40, PAD_CIRCLE = 0x20, PAD_L2 = 1, PAD_R2 = 2 };
 static void push(u16 b) { std::lock_guard g(push_lock); if (pushes.size() < 4) { if (pushes.empty()) push_at = kbm_now(); pushes.push_back(b); } }
 static bool pushing() { std::lock_guard g(push_lock); return !pushes.empty(); }
 u16 kz3_menu_push() { std::lock_guard g(push_lock); if (pushes.empty()) return 0; const u64 t = kbm_now() - push_at; if (t >= 140) { pushes.erase(pushes.begin()); push_at = kbm_now(); return 0; } return t < 70 ? pushes[0] : 0; }
@@ -41,7 +44,8 @@ std::string kz3_legend_at(float x);                                     // kz3_p
 static void legend_click(float x) {
     static const std::map<std::string, u16> b = { { "ok", 0x40 }, { "cross", 0x40 }, { "cancel", 0x20 }, { "circle", 0x20 }, { "square", 0x80 }, { "triangle", 0x10 }, { "L1", 4 }, { "R1", 8 }, { "start", 0x800 }, { "select", 0x100 } }; if (auto i = b.find(kz3_legend_at(x)); i != b.end()) push(i->second); }
 static void walk(u32 el, const std::map<u32, u32>& layouts, std::vector<Node>& out, Node clip, int depth) {
-    if (!mem_ok(el) || depth > 24 || out.size() > 600) return; const u32 n = ld32(P(el + 4)), kids = ld32(P(el + 8)), table = ld32(P(el)); const Kind k = kind_of(table); if (n > 2000) return;
+    if (!mem_ok(el) || depth > 24 || out.size() > 600) return; const u32 n = ld32(P(el + 4)), kids = ld32(P(el + 8)), table = ld32(P(el)); const Kind k = acts(el, 10) ? K_ENTRY : kind_of(table); if (n > 2000) return;
+    if (table == 0xF260E0 && !P(el + 0x174)[0]) return; // tabpane: the parts of a page that are not shown have their places all the same
     if (auto i = layouts.find(ld32(P(el + 0xEC))); i != layouts.end()) {
         const u32 l = i->second; Node q{ el, l, k, (int)n, (float)(s32)ld32(P(l + 0xB0)), (float)(s32)ld32(P(l + 0xB4)), (float)(s32)ld32(P(l + 0xB8)), (float)(s32)ld32(P(l + 0xBC)) };
         if (k == K_SPAWN) { const u32 d = ld32(P(el + 0x18C)); q.kids = mem_ok(d) ? (int)ld32(P(d + 0x58)) : 0; }
@@ -91,6 +95,19 @@ static int spawn_under(PPUContext& ctx, u8* base, const Node& s, float x, float 
     return found;
 }
 
+// ---- tabs: a tabbox (F26088) holds the words of its bar (F26138) and as many parts of the page (tabpane, F260E0 {.. +10C whether it can be chosen, +174 shown}). L2 and R2 go from one part to the next; a
+// word itself does nothing, and with the focus on it no part is shown (until 1 January 2027 pointing at one emptied the page). A click on a word gives the focus to its part, as L2 and R2 do it (11E1A0).
+//   the tabbox's layout (F26C28) {.. +16C, +170 the pictures L2 and R2 at its ends: layouts {.. +15C the picture {.. +10 what it is cut out of {.. +C the texture}}}}
+static void tab_click(PPUContext& ctx, u8* base, u32 focus, const Node& tab, const std::map<u32, u32>& layouts) {
+    const u32 box = ld32(P(tab.el + 0x10)); if (!mem_ok(box) || ld32(P(box)) != 0xF26088) return; const u32 n = ld32(P(box + 4)), kids = ld32(P(box + 8)); if (n > 64 || !mem_ok(kids)) return;
+    u32 which = 0; for (u32 i = 0; i < n; i++) { const u32 k = ld32(P(kids + i * 4)); if (k == tab.el) break; if (mem_ok(k) && ld32(P(k)) == 0xF26138 && layouts.count(ld32(P(k + 0xEC)))) which++; }
+    if (which >= guest_at(ctx, base, 0x11E098, nullptr, box)) return; const u32 pane = guest_at(ctx, base, 0x11DF78, nullptr, box, which); if (!mem_ok(pane) || P(pane + 0x174)[0]) return;
+    if (const u32 on = ld32(P(pane + 0x10C)); mem_ok(on) && !(guest_virtual(ctx, base, on, 0x14, nullptr, pane) & 0xFF)) return; if (logs()) kz_log("menu: tab %u", which); mouse_chose++; guest_at(ctx, base, 0x10ED9C, nullptr, focus, pane, 0u, 0x1449E98u);
+}
+static u32 tab_bar(u32 view) { const u32 keeper = ld32(P(view + 8)), n = mem_ok(keeper) ? ld32(P(keeper + 0x34)) : 0, list = mem_ok(keeper) ? ld32(P(keeper + 0x38)) : 0; if (n > 4000 || !mem_ok(list)) return 0; for (u32 i = 0; i < n; i++) if (const u32 l = ld32(P(list + i * 4)); mem_ok(l) && ld32(P(l)) == 0xF26C28) return l; return 0; }
+void kz3_tab_sheet(u32 texture);                                       // kz3_prompts.cpp: the picture that has L2 and R2 on it
+static void tab_pictures(u32 view) { static u64 looked; const u64 t = kbm_now(); if (t - looked < 100) return; looked = t; u32 a = tab_bar(view); for (u32 o : { 0x16Cu, 0x15Cu, 0x10u, 0xCu }) { if (!a) return; a = ld32(P(a + o)); if (!mem_ok(a)) return; } kz3_tab_sheet(a); }
+
 static void pointer(PPUContext& ctx, u8* base, u32 view) {
     const u32 cx = ld32(P(view + 4)), focus = mem_ok(cx) ? ld32(P(cx + 0x60)) : 0; if (!mem_ok(focus) || ld32(P(focus)) != 0xF25A90) return;
     static u32 seen_move, seen_click, seen_back, seen_up, seen_down, drag, in_drag; const u32 mv = cursor_moves, cl = presses[KEY_MOUSE1], bk = presses[KEY_MOUSE2], up = presses[KEY_WHEEL_UP], dn = presses[KEY_WHEEL_DOWN];
@@ -126,8 +143,10 @@ static void pointer(PPUContext& ctx, u8* base, u32 view) {
     if (spawn && !at && !drag) { // the point under the pointer is chosen, a click spawns there; so does a click on "PRESS .. TO SPAWN", the line above the row
         const int point = focused(spawn->el) ? spawn_under(ctx, base, *spawn, x, y) : -1; if (point >= 0 && (int)ld32(P(spawn->el + 0x178)) != point) { guest_virtual(ctx, base, spawn->el, 0x58, nullptr, (u32)point); guest_at(ctx, base, 0x8B7920, nullptr, spawn->el); if (logs()) kz_log("menu: spawn point %d of %d", point, spawn->kids); }
         if (click && (point >= 0 || (x >= spawn->x0 && x < spawn->x1 && y >= spawn->y0 - 66 && y < spawn->y0 - 28))) { seen_move = mv; seen_click = cl; push(PAD_CROSS); return; } }
-    seen_move = mv; seen_click = cl; if (drag && (!held[KEY_MOUSE1] || !at || at->el != drag)) { drag = 0; if (!click) return; } if (!at && click) legend();
+    seen_move = mv; seen_click = cl; if (drag && (!held[KEY_MOUSE1] || !at || at->el != drag)) { drag = 0; if (!click) return; } if (!at && click) { legend();
+        if (const u32 bar = tab_bar(view)) for (int i = 0; i < 2; i++) if (const u32 l = ld32(P(bar + 0x16C + i * 4)); mem_ok(l)) { auto e = [&](u32 o) { return (float)(s32)ld32(P(l + o)); }; if (x >= e(0xB0) - 6 && x < e(0xB8) + 6 && y >= e(0xB4) - 6 && y < e(0xBC) + 6) push(i ? PAD_R2 : PAD_L2); } } // the pictures of L2 and R2 at the ends of a bar of tabs
     if (!at || (at->cut && !click)) return; // one that is half out of its list would scroll it away under the pointer
+    if (at->kind == K_TAB) { if (click) tab_click(ctx, base, focus, *at, layouts); return; }
     if (at->kind == K_BAR) { if (at->above && !focused(at->above)) mouse_chose++, guest_at(ctx, base, 0x10ED9C, nullptr, focus, at->above, 0u, 0x1449E98u); if (click || drag) { drag = at->el; const float part = (x - at->x0) / (at->x1 - at->x0);
             if (at->bar >= SLIDE_COUNT + GFX_BARS) { pad_slider(PR_LOOK + at->bar - SLIDE_COUNT - GFX_BARS, part); sliders_moved = kbm_now(); } // CONTROLLER: CUSTOM CONTROLS
             else if (at->bar >= SLIDE_COUNT) { const int r = gfx_bar_row(at->bar - SLIDE_COUNT), was = gfx_get(r); gfx_part(r, part); if (gfx_get(r) != was) { sliders_moved = kbm_now(); rows_changed = true; } } // DISPLAY: the angles of view; GRAPHICS: LEVEL OF DETAIL
@@ -139,14 +158,14 @@ static void pointer(PPUContext& ctx, u8* base, u32 view) {
         return;
     }
     if (!click) return;
-    if ((at->kind == K_SELECT || at->kind == K_SPAWN) && at->kids > 1) send(ctx, base, cx, value_way(*at, x)); else if (!spawn) push(PAD_CROSS); // where one spawns X is for that, so a row with a single value does nothing
+    if ((at->kind == K_SELECT || at->kind == K_SPAWN) && at->kids > 1) send(ctx, base, cx, value_way(*at, x)); else if (!spawn && (ld32(P(at->el)) != 0xF25B68 || acts(at->el, 0))) push(PAD_CROSS); // where one spawns X is for that, so a row with a single value does nothing
 }
 static void trophy_icons() { // where the icons of the rows stand that can be seen
     static bool had; const u32 l = trophy_list; trophy_list = 0; if (!l && !had) return; std::vector<TrophyRow> v; auto at = [](u32 o, u32 k) { return (float)(s32)ld32(P(o + 0xB0 + k)); };
     if (l) { const u32 n = ld32(P(l + 0x160)), rows = ld32(P(l + 0x164)); if (n <= 200 && mem_ok(rows)) for (u32 i = 0; i < n; i++) { const u32 r = ld32(P(rows + i * 4)); if (!mem_ok(r)) break; const float x = at(l, 0), y = at(l, 4) + (float)(s32)ld32(P(r + 0x20)), y1 = y + (float)((s32)ld32(P(r + 0xDC)) - (s32)ld32(P(r + 0xD4))); /* its place in the list: the rectangle of a row that is scrolled out of sight stays as it was */ if (y1 <= at(l, 4) || y >= at(l, 12)) continue; v.push_back({ (int)i, x + 10, y + 10, at(l, 0), at(l, 4), at(l, 8), at(l, 12), 1 }); } }
     had = !v.empty(); trophy_rows_set(v);
 }
-HOOK(00115C5C) { const u32 view = (u32)ctx.r[3]; if (mem_ok(view)) pointer(ctx, base, view); orig_00115C5C(ctx, base); trophy_icons(); } // a page's view, once a frame
+HOOK(00115C5C) { const u32 view = (u32)ctx.r[3]; if (mem_ok(view)) pointer(ctx, base, view), tab_pictures(view); orig_00115C5C(ctx, base); trophy_icons(); } // a page's view, once a frame
 
 void kz3_cursor_init() {}
 int kbm_menu_side(bool) { return 0; }

@@ -116,7 +116,8 @@ void kbm_menu_pad(PadState& p) {
         if (play) menu_at = now; const bool yes = h(0x1C) || h(0x11C) || h(0x39) || now < tap_yes, no = h(0x01) || h(0x0E) || now < tap_no; static int began = FILM_NONE; static bool down; if (!yes && !no) { began = film; down = false; return; } if (!down) { down = true; began = film; } // one press does one thing, whatever it changes
         if (began == FILM_PLAYS) p.d1 |= 8; else if (no) p.d2 |= 0x20; else if (began == FILM_SKIP) p.d2 |= 0x80; return; }
     // Enter is X alone. It was START too, and START closes the pause menu: Yes to QUIT started the game's quarter-second fade, the menu closed under it, and the sound stayed faded. O is START, for the pages with OPTIONS on it.
-    p.d1 |= (u8)((h(0x148) || h(0x11)) << 4 | (h(0x14D) || h(0x20)) << 5 | (h(0x150) || h(0x1F)) << 6 | (h(0x14B) || h(0x1E)) << 7 | h(0x18) << 3 | h(bound[A_OBJECTIVES])); p.d2 |= (u8)((h(0x1C) || h(0x39) || h(0x11C)) << 6 | (h(0x01) || h(0x0E)) << 5 | h(0x10) << 2 | h(0x12) << 3 | h(0x2D) << 7 | h(0x2C) << 4);
+    p.d1 |= (u8)((h(0x148) || h(0x11)) << 4 | (h(0x14D) || h(0x20)) << 5 | (h(0x150) || h(0x1F)) << 6 | (h(0x14B) || h(0x1E)) << 7 | h(0x18) << 3 | h(bound[A_OBJECTIVES])); p.d2 |= (u8)((h(0x1C) || h(0x39) || h(0x11C)) << 6 | (h(0x01) || h(0x0E)) << 5 | h(0x10) * 5 | h(0x12) * 10 | h(0x2D) << 7 | h(0x2C) << 4);
+    if (p.d2 & 1) p.l2 = 255; if (p.d2 & 2) p.r2 = 255; // Q and E are L1 and R1 and, since 1 January 2027, L2 and R2 too, which go from tab to tab; no page listens to both
 }
 float kbm_slider_width(int s) { return 190.f + s; }
 

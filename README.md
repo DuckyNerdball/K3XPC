@@ -14,7 +14,7 @@ The whole campaign has been played through on K3XPC, from the first mission to t
 
 > The download contains nothing of the game: no code, no data, no pictures, no sound. You need your own copy of Killzone 3 and its update. K3XPC never decrypts anything.
 
-**[Download K3XPC 1.3.0](../../releases/latest)** · **[How to set it up on Windows (video)](https://youtu.be/4P264OBBNas)** · **[Showcase (video)](https://youtu.be/_-nyrqvrreQ)**
+**[Download K3XPC 1.3.1](../../releases/latest)** · **[How to set it up on Windows (video)](https://youtu.be/4P264OBBNas)** · **[Showcase (video)](https://youtu.be/_-nyrqvrreQ)**
 
 ## Screenshots
 
@@ -105,7 +105,7 @@ Graphics, display and controls are in PC SETTINGS, in the main menu and the paus
 **Controls**
 - **Mouse and keyboard, built in**: every key can be changed, with separate sensitivity for looking, aiming and vehicles. Hold or toggle for aim, sprint and crouch. Aiming follows your zoom, so it feels the same with every sight. Aim assist is off at first.
 - **Gyro aiming** with PS4, PS5 and Steam controllers and the Steam Deck. Off at first.
-- **Xbox, DualShock 4 and DualSense controllers**, with vibration. Button prompts match what you play with.
+- **Xbox, DualShock 4 and DualSense controllers**, with adjustable vibration. Button prompts match what you play with.
 - **Remappable controller**: put actions on the buttons you want, or several on one. With a MODERN layout, five presets of your own, sensitivity, inverted look and swapped sticks. Off at first.
 - **Stick dead zones**: one slider for each stick. Starts at the original.
 - **Trigger threshold**: how far you pull a trigger before it counts, 8 to 60 %. Starts at 15 %, the original is 60 %.

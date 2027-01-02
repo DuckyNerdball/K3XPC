@@ -44,8 +44,9 @@ says it can (`fullScreenExclusiveSupported`, logged). Whether it did in a sessio
 window and the chosen kind for that run only. `KZ_FULLSCREEN=1` (older start scripts) makes WINDOWED borderless for a run.
 
 ## Vibration
-VIBRATION (CONTROLLER): OFF keeps the motors of PS4 and XInput controllers still (`cellPadSetActDirect` sends zeros; the game is told it worked), stops them at once when switched off, and the
-system setting the game can ask for (0x0156) says off.
+VIBRATION (CONTROLLER) is a slider from OFF to 100 % in steps of 5 since 1 January 2027 (issue 77); 100 % is the game's own and the default. Both motors get that share of what the game asks for
+(`vibration_percent`, `cellPadSetActDirect`): the game switches the small one on and off, and PS4, PS5, XInput and SDL controllers take a strength for it. OFF sends zeros (the game is told it worked), stops
+the motors at once, and the system setting the game can ask for (0x0156) says off. File: `vibration_strength`; the `vibration 0` of older files is read as OFF.
 
 ## The frame rate
 The engine's vertical-blank handler (v1.00: 0x48660) counts 0xEC1134 down from 2 and lets the next frame go at 0. Above 30 fps the counter is set to 1 before each call; at 120 fps the blanks come twice as often. The engine measures

@@ -42,11 +42,12 @@ static void sheet_seen(u32 sheet) {
 }
 // The sheet is the same picture as Killzone 2's, with the buttons at the same places (its records and the picture, 20 December 2026): K2XPC's Xbox buttons go over them.
 // The texture: {+8 width, +0xA height (16 bits each), +0x20 address, +0x24 size}; 1024x512 DXT5.
-static u32 sheet_texture(u32 sheet) {
-    const u32 t = mem_ok(sheet) ? ld32(P(sheet + 0x28)) : 0; if (!mem_ok(t)) return 0; const u32 wh = ld32(P(t + 8)), ea = ld32(P(t + 0x20)), size = ld32(P(t + 0x24));
+static u32 sheet_picture(u32 t) { if (!mem_ok(t)) return 0; const u32 wh = ld32(P(t + 8)), ea = ld32(P(t + 0x20)), size = ld32(P(t + 0x24));
     return wh == (1024u << 16 | 512u) && size == 0x80000 && ea >= 0xC0000000 ? ea : 0;
 }
-static std::atomic<u32> the_sheet{ 0 };
+static u32 sheet_texture(u32 sheet) { return sheet_picture(mem_ok(sheet) ? ld32(P(sheet + 0x28)) : 0); }
+static std::atomic<u32> the_sheet{ 0 }; static std::atomic<u64> sheet_asked{ 0 }, tabs_at{ 0 }; // when a picture was last asked for in play; when a page with tabs was last shown
+static bool tabs_shown() { return kbm_now() - tabs_at < 600; }
 // What the copy of the sheet carries: 1 key caps (keyboard and mouse in use), 2 Xbox buttons drawn over the game's PlayStation buttons, at their places, so that the game's own lookups find them;
 // 0 none, the game's own buttons (a PS4 or PS5 controller). The caps stand below the sheet and stay there with any controller, so that a hint laid out for the keyboard keeps its picture until it is
 // laid out again (until 23 December 2026 not with a PS4 or PS5 one: such a hint showed a piece of another button).
@@ -67,7 +68,7 @@ static void grenade_tab(std::vector<rsx::KeyCap>& caps) { // CUSTOM CONTROLS: th
     static const T ps[12] = { { 10, "", 0x58C9A8 }, { 11, "", 0xE8626C }, { 12, "", 0x86AEEA }, { 13, "", 0xDC92C6 }, { 3, "L2", 0xFFFFFF }, { 3, "R2", 0xFFFFFF }, { 2, "L1", 0xFFFFFF }, { 2, "R1", 0xFFFFFF }, { 5, "START", 0xFFFFFF }, { 5, "SELECT", 0xFFFFFF }, { 2, "L3", 0xFFFFFF }, { 2, "R3", 0xFFFFFF } }; T t = b < 0 ? T{ 2, "-", 0xFFFFFF } : x || b >= 12 ? xbox[b] : ps[b]; if (x) t.t = pad_name(t.t), t.color = pad_color(t.color);
     for (auto [y, w] : { std::pair{ 259, 53 }, { 286, 53 }, { 313, 63 }, { 340, 63 }, { 367, 53 }, { 394, 53 }, { 421, 63 }, { 448, 63 } }) { rsx::KeyCap c; c.over = true; c.x = 949; c.y = y; c.w = w; c.h = 26; c.pad = t.pad; c.text = t.t; c.color = t.color; caps.push_back(c); }
 }
-static void xbox_caps(std::vector<rsx::KeyCap>& caps) { // K2XPC's (kbm.cpp): the places of the game's pictures on its 1024x512 sheet
+static void xbox_caps(std::vector<rsx::KeyCap>& caps, bool tabs) { // K2XPC's (kbm.cpp): the places of the game's pictures on its 1024x512 sheet
     auto add = [&](int x, int y, int w, int h, int pad, const char* text, u32 color = 0xFFFFFF, bool dim = false) { rsx::KeyCap c; c.over = true; c.x = x; c.y = y; c.w = w; c.h = h; c.pad = pad; c.text = pad_name(text); c.color = pad == 1 ? pad_color(color) : color; c.dim = dim; caps.push_back(c); };
     add(76, 248, 38, 38, 1, "Y", 0xF0CB5A); add(114, 248, 38, 38, 1, "B", 0xF77F7F); add(38, 248, 38, 38, 1, "A", 0x7CCB6A); add(0, 248, 38, 38, 1, "X", 0x86A9EE); // triangle, circle, cross, square
     add(513, 211, 50, 24, 2, "LB"); add(513, 239, 50, 24, 2, "LB", 0xFFFFFF, true); add(513, 269, 50, 24, 2, "RB"); add(513, 297, 50, 24, 2, "RB", 0xFFFFFF, true); add(515, 323, 58, 30, 2, "RB"); // L1, R1 and greyed, a large R1
@@ -76,12 +77,13 @@ static void xbox_caps(std::vector<rsx::KeyCap>& caps) { // K2XPC's (kbm.cpp): th
     add(566, 276, 31, 38, 14, ""); add(606, 243, 39, 32, 15, ""); add(598, 276, 31, 38, 16, ""); add(566, 243, 39, 32, 17, ""); // the d-pad: up, right, down, left
     add(646, 243, 41, 27, 4, "L"); add(688, 243, 41, 27, 4, "R"); add(646, 271, 41, 40, 4, "LS"); add(688, 271, 41, 40, 4, "RS"); // the sticks, and pressing them
     static const struct { int y, w; const char* t; } tab[] = { { 259, 53, "LT" }, { 286, 53, "RT" }, { 313, 63, "RT" }, { 340, 63, "LT" }, { 367, 53, "LB" }, { 394, 53, "RB" }, { 421, 63, "RB" }, { 448, 63, "LB" } };
-    if (pad_custom()) grenade_tab(caps); else for (auto& t : tab) add(949, t.y, t.w, 26, t.w > 53 ? 3 : 2, t.t);                                                   // the tab on the grenades in the HUD
+    if (pad_custom() && !tabs) grenade_tab(caps); else for (auto& t : tab) { add(949, t.y, t.w, 26, t.w > 53 ? 3 : 2, t.t); caps.back().rim = tabs && t.y < 300; }                                                   // the tab on the grenades in the HUD
     add(731, 168, 78, 54, 7, "L"); add(813, 168, 78, 54, 6, "L");                                                      // "turn the controller": the left stick with both shoulder buttons held (input.cpp)
 }
 static std::mutex caps_lock; static u32 cap_table, caps_version, caps_sheet; static std::map<int, int> cap_of; static int caps_mode = -1, caps_lang = -1; static u32 caps_made; static bool caps_ok; // key -> index in the table: per cap, 48 bytes of guest memory {four corners u v, width, height}
 static void sheet_caps(u32 ea, int mode) { // caps_lock held
     const bool both = pads_differ() != 0; if (both) mode += 16;
+    static bool tabs_were; const bool tabs = tabs_shown(); if (tabs != tabs_were) { tabs_were = tabs; caps_mode = -1; } // the small L2 and R2 are on the grenades in the HUD and at the ends of a bar of tabs in the menus: there they are the keys Q and E, or L2 and R2 themselves
     static u32 pad_version; static bool pad_was, deck_was; if (pad_version != pad_map_version() || pad_was != pad_custom() || deck_was != pad_deck_prompts()) { pad_version = pad_map_version(); pad_was = pad_custom(); deck_was = pad_deck_prompts(); caps_mode = -1; }
     if ((caps_version == bindings_version && caps_sheet == ea && caps_mode == mode && caps_lang == text_lang())) return; caps_lang = text_lang(); caps_version = bindings_version; caps_sheet = ea; caps_mode = mode; caps_made++; cap_of.clear();
     std::vector<rsx::KeyCap> caps; auto add = [&](int k) { if (!k || cap_of.count(k)) return; cap_of[k] = (int)caps.size(); rsx::KeyCap c;
@@ -92,10 +94,10 @@ static void sheet_caps(u32 ea, int mode) { // caps_lock held
     if (both) { for (int b = 0; b < PB_COUNT; b++) { const auto& p = xbox_picture[b]; if (b == PB_L3 || b == PB_R3) add_pad(b, 4, p.t, p.color, 41, 40); else if (p.pad == 1) add_pad(b, 1, p.t, p.color, 38, 38); else if (p.pad == 2) add_pad(b, 2, p.t, p.color, 50, 24); else if (p.pad >= 14) add_pad(b, p.pad, "", p.color, 32, 38); else add_pad(b, p.pad, p.t, p.color, 51, 28); } // the sizes of the game's own
         add_pad(PB_COUNT, 4, "L", 0xFFFFFF, 41, 27); add_pad(PB_COUNT + 1, 4, "R", 0xFFFFFF, 41, 27); mode -= 16; }
     const size_t own = caps.size();
-    if (mode == 2) xbox_caps(caps); else if (mode == 4) grenade_tab(caps);
+    if (mode == 2) xbox_caps(caps, tabs); else if (mode == 4) { if (!tabs) grenade_tab(caps); }
     else if (mode == 1) { // the tab on the grenades in the HUD, and "turn the controller" both ways, in their places
-        auto over = [&](int x, int y, int w, int h, int mouse, int key) { rsx::KeyCap c; c.over = true; c.x = x; c.y = y; c.w = w; c.h = h; c.mouse = mouse; if (key >= KEY_MOUSE1 && key <= KEY_MOUSE3) c.mouse = key - KEY_MOUSE1 + 1; else if (!mouse) c.text = kbm_key_name(key); caps.push_back(c); };
-        static const int labels[][4] = { { 950, 260, 51, 24 }, { 950, 287, 51, 24 }, { 950, 313, 61, 27 }, { 950, 340, 61, 27 }, { 950, 367, 51, 24 }, { 950, 394, 51, 24 }, { 950, 421, 61, 26 }, { 950, 448, 61, 26 } }; for (auto& l : labels) over(l[0], l[1], l[2], l[3], 0, bound[A_GRENADE]);
+        auto over = [&](int x, int y, int w, int h, int mouse, int key, bool rim = false) { rsx::KeyCap c; c.over = true; c.rim = rim; c.x = x; c.y = y; c.w = w; c.h = h; c.mouse = mouse; if (key >= KEY_MOUSE1 && key <= KEY_MOUSE3) c.mouse = key - KEY_MOUSE1 + 1; else if (!mouse) c.text = kbm_key_name(key); caps.push_back(c); };
+        static const int labels[][4] = { { 950, 260, 51, 24 }, { 950, 287, 51, 24 }, { 950, 313, 61, 27 }, { 950, 340, 61, 27 }, { 950, 367, 51, 24 }, { 950, 394, 51, 24 }, { 950, 421, 61, 26 }, { 950, 448, 61, 26 } }; for (auto& l : labels) if (tabs && l[1] < 300) over(l[0], l[1], l[2], l[3], 0, l[1] < 270 ? 0x10 : 0x12, true); else over(l[0], l[1], l[2], l[3], 0, bound[A_GRENADE]);
         over(731, 168, 78, 54, 8, 0); over(813, 168, 78, 54, 7, 0);
     }
     if (!cap_table) cap_table = svc_alloc(48 * 96, 16); caps_ok = own <= 96 && rsx::icon_caps(ea, caps); if (!caps_ok) kz_log("prompts: %zu pictures do not fit on the sheet", caps.size());
@@ -105,7 +107,10 @@ void kz3_prompts_poll() { // the window's timer, and every lookup
     const int m = prompt_mode(); if (const u32 ea = the_sheet; ea) { std::lock_guard g(caps_lock); sheet_caps(ea, sheet_mode()); }
     static std::atomic<int> shown{ -1 }; if (shown.exchange(m) != m) { rsx::icon_caps_show(true); kz_log("prompts: %s", m == 1 ? "keyboard and mouse" : m == 2 ? pad_deck_prompts() ? "the Steam Deck's buttons" : "Xbox buttons" : "the game's PlayStation buttons"); }
 }
-static void sheet_known(u32 sheet) { sheet_seen(sheet); if (const u32 ea = sheet_texture(sheet); ea && the_sheet.exchange(ea) != ea) kz_log("prompts: the button sheet is at %08X", ea); kz3_prompts_poll(); }
+static void sheet_known(u32 sheet) { sheet_asked = kbm_now(); sheet_seen(sheet); if (const u32 ea = sheet_texture(sheet); ea && the_sheet.exchange(ea) != ea) kz_log("prompts: the button sheet is at %08X", ea); kz3_prompts_poll(); }
+void kz3_tab_sheet(u32 t) { // a page with tabs is shown (kz3_cursor.cpp): its copy of the sheet carries the pictures, unless a hint or the HUD of a game behind it needs another copy
+    const u32 ea = sheet_picture(t); if (!ea || (the_sheet != ea && (kbm_now() - sheet_asked < 500 || !prompt_mode()))) return; tabs_at = kbm_now(); if (the_sheet.exchange(ea) != ea) kz_log("prompts: the button sheet of the tabs is at %08X", ea); kz3_prompts_poll();
+}
 static bool cap_answer(PPUContext& ctx, u32 sheet, int key, u32 pu, u32 ps) { // true: answered with a key cap
     if (prompt_mode_of(asks_for) != 1 || !key || !mem_ok(pu) || !mem_ok(ps) || !sheet_texture(sheet)) return false; int i; { std::lock_guard g(caps_lock); const auto it = cap_of.find(key); i = caps_ok && (caps_mode == 1 || kz3_split()) && it != cap_of.end() ? it->second : -1; } if (i < 0) return false;
     const u32 at = cap_table + i * 48; st32(P(pu), at); st32(P(ps), ld32(P(at + 32))); st32(P(ps + 4), ld32(P(at + 36))); ctx.r[3] = 0; return true;
